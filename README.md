@@ -1,5 +1,7 @@
 # Ctrl X Backend
 
+Operação e readiness do deploy: [BE-01](docs/deploy-stability.md).
+
 ## Diário de dor
 
 API implementada com entradas persistidas por paciente, intensidade 0–10,

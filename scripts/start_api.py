@@ -38,7 +38,8 @@ def main():
     except Exception:  # noqa: BLE001 -- Each stage emits only safe diagnostic fields.
         return 1
     os.execvp(sys.executable, [sys.executable, "-m", "uvicorn", "app.main:app",
-                             "--host", "0.0.0.0", "--port", str(port), "--no-access-log"])
+                             "--host", "0.0.0.0", "--port", str(port), "--no-access-log",
+                             "--timeout-graceful-shutdown", "20"])
     return 0
 
 
