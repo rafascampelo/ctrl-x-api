@@ -1,5 +1,7 @@
 # Ctrl X Backend
 
+Criações com `Idempotency-Key`: [BE-04](docs/idempotency.md).
+
 Operação e readiness do deploy: [BE-01](docs/deploy-stability.md).
 
 ## Diário de dor

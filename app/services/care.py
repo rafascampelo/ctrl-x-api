@@ -4,10 +4,16 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.idempotency import finish
 from app.models.professional_link import LinkStatus, ProfessionalLink
 from app.models.user import Role, User
 from app.repositories import care
-from app.schemas.care import ProfessionalProfileResponse, ProfileResponse, ProfileUpdate
+from app.schemas.care import (
+    LinkResponse,
+    ProfessionalProfileResponse,
+    ProfileResponse,
+    ProfileUpdate,
+)
 
 
 def own_profile(db: Session, user: User):
@@ -105,7 +111,7 @@ def authorize_patient(db: Session, user: User, patient_id: str):
     return patient
 
 
-def request_link(db: Session, user: User, professional_id: str):
+def request_link(db: Session, user: User, professional_id: str, idempotency=None):
     if user.role != Role.PATIENT:
         raise HTTPException(403, "Forbidden")
     patient = own_profile(db, user)
@@ -123,6 +129,7 @@ def request_link(db: Session, user: User, professional_id: str):
     db.add(link)
     db.flush()
     care.audit(db, user, "link_requested", link.id, patient.id)
+    finish(idempotency, LinkResponse.model_validate(link))
     db.commit()
     return link
 

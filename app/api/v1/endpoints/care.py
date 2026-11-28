@@ -1,9 +1,10 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy.orm import Session
 
+from app.core.idempotency import begin
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -48,9 +49,11 @@ def links(response: Response, user: Authenticated, db: Database,
 
 
 @router.post("/me/professional-links", response_model=LinkResponse, status_code=201)
-def request_link(data: LinkRequest, response: Response, user: PatientUser, db: Database):
+def request_link(data: LinkRequest, response: Response, user: PatientUser, db: Database,
+                 idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
     response.headers["Cache-Control"] = "no-store"
-    return service.request_link(db, user, str(data.professional_id))
+    record, replay = begin(db, user.id, "link.request", idempotency_key, data)
+    return replay if replay is not None else service.request_link(db, user, str(data.professional_id), record)
 
 
 @router.post("/me/professional-links/{link_id}/accept", response_model=LinkResponse)

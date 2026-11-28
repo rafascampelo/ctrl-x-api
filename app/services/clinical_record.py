@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.idempotency import finish
 from app.models.clinical_record import ClinicalRecord, ClinicalRecordAmendment
 from app.models.user import Role, User
 from app.repositories import care, clinical_record
@@ -20,7 +21,7 @@ def now():
     return datetime.now(UTC).replace(microsecond=0)
 
 
-def create(db: Session, user: User, data: RecordCreate):
+def create(db: Session, user: User, data: RecordCreate, idempotency=None):
     patient_id = str(data.patient_id)
     authorize_patient(db, user, patient_id)
     timestamp = now()
@@ -31,7 +32,7 @@ def create(db: Session, user: User, data: RecordCreate):
     )
     db.add(record)
     db.flush()
-    return save_record(db, user, record, "created")
+    return save_record(db, user, record, "created", idempotency)
 
 
 def list_records(db: Session, user: User, patient_id: str | None, cursor: str | None, limit: int):
@@ -62,9 +63,10 @@ def authorized_record(db: Session, user: User, record_id: str, *, author_only: b
     return record
 
 
-def save_record(db: Session, user: User, record: ClinicalRecord, action: str):
+def save_record(db: Session, user: User, record: ClinicalRecord, action: str, idempotency=None):
     result = RecordResponse.model_validate(record)
     care.audit(db, user, f"clinical_record_{action}", record.id, record.patient_id)
+    finish(idempotency, result)
     db.commit()
     return result
 
@@ -90,7 +92,8 @@ def edit(db: Session, user: User, record_id: str, data: RecordUpdate | None):
     return save_record(db, user, record, action)
 
 
-def append_amendment(db: Session, user: User, record_id: str, data: AmendmentCreate):
+def append_amendment(db: Session, user: User, record_id: str, data: AmendmentCreate,
+                     idempotency=None):
     record = authorized_record(db, user, record_id)
     if record.status != "finalized":
         raise HTTPException(409, "Clinical record must be finalized")
@@ -102,5 +105,6 @@ def append_amendment(db: Session, user: User, record_id: str, data: AmendmentCre
     db.flush()
     result = AmendmentResponse.model_validate(amendment)
     care.audit(db, user, "clinical_record_amended", record.id, record.patient_id)
+    finish(idempotency, result)
     db.commit()
     return result

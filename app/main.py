@@ -29,7 +29,8 @@ app = FastAPI(title="Ctrl X API", version="0.1.0", lifespan=lifespan)
 
 origins = CorsSettings().origins
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
-                   allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"],
+                   allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                   allow_headers=["Content-Type", "Idempotency-Key"],
                    expose_headers=["Retry-After", SESSION_REMAINING_HEADER])
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(care_router, prefix="/api/v1")

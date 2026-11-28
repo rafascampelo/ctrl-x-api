@@ -1,3 +1,4 @@
+import hashlib
 import re
 from datetime import UTC, datetime
 from pathlib import PurePath
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core import document_storage
 from app.core.document_config import MAX_UPLOAD_BYTES, DocumentSettings
+from app.core.idempotency import begin, finish
 from app.models.document import DocumentGrant, PrivateDocument
 from app.models.user import Role, User
 from app.repositories import care, document
@@ -68,7 +70,7 @@ def authorized_document(db: Session, user: User, document_id: str):
 
 
 def upload(db: Session, user: User, fields: UploadFields, data: bytes,
-           filename: str | None, content_type: str | None):
+           filename: str | None, content_type: str | None, idempotency_key: str | None = None):
     patient_id, original_link_id = scope(db, user, str(fields.patient_id) if fields.patient_id else None)
     mime = validate_file(data, filename, content_type)
     settings = DocumentSettings()
@@ -85,6 +87,12 @@ def upload(db: Session, user: User, fields: UploadFields, data: bytes,
     patient_id, link_id = scope(db, user, patient_id)
     if link_id != original_link_id:
         raise HTTPException(404, "Patient not found")
+    fingerprint = {"fields": fields, "filename": filename, "content_type": mime,
+                   "file_sha256": hashlib.sha256(data).hexdigest()}
+    record, replay = begin(db, user.id, "document.upload", idempotency_key, fingerprint)
+    if replay is not None:
+        authorized_document(db, user, replay["id"])
+        return replay
     try:
         storage_key, path = document_storage.store(settings.upload_dir, data)
     except (OSError, ValueError):
@@ -100,15 +108,16 @@ def upload(db: Session, user: User, fields: UploadFields, data: bytes,
         db.flush()
         if link_id is not None:
             db.add(DocumentGrant(document_id=row.id, link_id=link_id))
-        return save(db, user, row, "uploaded")
+        return save(db, user, row, "uploaded", record)
     except Exception:
         path.unlink(missing_ok=True)
         raise
 
 
-def save(db: Session, user: User, row: PrivateDocument, action: str):
+def save(db: Session, user: User, row: PrivateDocument, action: str, idempotency=None):
     result = DocumentResponse.model_validate(row)
     care.audit(db, user, f"document_{action}", row.id, row.patient_id)
+    finish(idempotency, result)
     db.commit()
     return result
 
