@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.professional_link import CareAuditEvent, LinkStatus, ProfessionalLink
 from app.models.user import Patient, Professional, Role, User
@@ -30,7 +30,10 @@ def link_scope(identity_id: str, role: Role):
 
 
 def list_links(db: Session, identity_id: str, role: Role, cursor: str | None, limit: int):
-    query = select(ProfessionalLink).where(link_scope(identity_id, role))
+    query = select(ProfessionalLink).options(
+        joinedload(ProfessionalLink.patient).joinedload(Patient.user),
+        joinedload(ProfessionalLink.professional).joinedload(Professional.user),
+    ).where(link_scope(identity_id, role))
     if cursor:
         query = query.where(ProfessionalLink.id > cursor)
     return list(db.scalars(query.order_by(ProfessionalLink.id).limit(limit + 1)))
@@ -57,7 +60,10 @@ def open_link(db: Session, patient_id: str, professional_id: str):
 
 
 def participant_link(db: Session, link_id: str, identity_id: str, role: Role):
-    return db.scalar(select(ProfessionalLink).where(
+    return db.scalar(select(ProfessionalLink).options(
+        joinedload(ProfessionalLink.patient).joinedload(Patient.user),
+        joinedload(ProfessionalLink.professional).joinedload(Professional.user),
+    ).where(
         ProfessionalLink.id == link_id, link_scope(identity_id, role),
     ))
 

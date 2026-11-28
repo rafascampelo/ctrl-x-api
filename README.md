@@ -1,5 +1,7 @@
 # Ctrl X Backend
 
+Identificação em solicitações e vínculos: [BE-05](docs/connection-details.md).
+
 Operação e readiness do deploy: [BE-01](docs/deploy-stability.md).
 
 ## Diário de dor
