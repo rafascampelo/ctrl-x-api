@@ -16,12 +16,19 @@ from app.db.session import get_db
 from app.models.user import Role, User
 from app.repositories.auth import reserve_request_attempt
 from app.schemas.auth import ErrorResponse
-from app.schemas.document import DocumentPage, DocumentResponse, DocumentReview, UploadFields
+from app.schemas.document import (
+    ClinicalDecision,
+    DocumentEventPage,
+    DocumentPage,
+    DocumentResponse,
+    DocumentReview,
+    UploadFields,
+)
 from app.services import document as service
 
 router = APIRouter(
     prefix="/documents", tags=["private documents"],
-    responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 413, 415, 422, 503)},
+    responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 413, 415, 422, 503)},
 )
 Database = Annotated[Session, Depends(get_db)]
 Authenticated = Annotated[User, Depends(current_user)]
@@ -45,7 +52,7 @@ async def parse_upload(request: Request):
 
     try:
         form = await MultiPartParser(
-            request.headers, bounded_body(), max_files=1, max_fields=2, max_part_size=2048,
+            request.headers, bounded_body(), max_files=1, max_fields=3, max_part_size=2048,
         ).parse()
     except (MultiPartException, MultipartParseError):
         raise HTTPException(422, "Invalid document upload") from None
@@ -82,6 +89,8 @@ def list_documents(
                 "file": {"type": "string", "format": "binary"},
                 "title": {"type": "string", "minLength": 1, "maxLength": 150},
                 "patient_id": {"type": "string", "format": "uuid"},
+                "document_kind": {"type": "string", "enum": ["exam", "other"],
+                                  "default": "other"},
             },
         }}},
     },
@@ -110,6 +119,27 @@ def download(document_id: UUID, db: Database, user: Authenticated):
 def review(document_id: UUID, data: DocumentReview, response: Response, db: Database, user: Authenticated):
     response.headers.update(NO_STORE)
     return service.review(db, user, str(document_id), data)
+
+
+@router.post("/{document_id}/receipt", status_code=204)
+def confirm_receipt(document_id: UUID, db: Database, user: PatientUser):
+    service.confirm_receipt(db, user, str(document_id))
+    return Response(status_code=204, headers=NO_STORE)
+
+
+@router.post("/{document_id}/clinical-validation", response_model=DocumentResponse)
+def clinical_validation(document_id: UUID, data: ClinicalDecision, response: Response,
+                        db: Database, user: Authenticated):
+    response.headers.update(NO_STORE)
+    return service.clinical_decision(db, user, str(document_id), data)
+
+
+@router.get("/{document_id}/events", response_model=DocumentEventPage)
+def events(document_id: UUID, response: Response, db: Database, user: Authenticated,
+           cursor: Annotated[str | None, Query(max_length=100)] = None,
+           limit: Annotated[int, Query(ge=1, le=100)] = 20):
+    response.headers.update(NO_STORE)
+    return service.events(db, user, str(document_id), cursor, limit)
 
 
 @router.post("/{document_id}/access/{professional_id}", status_code=204)

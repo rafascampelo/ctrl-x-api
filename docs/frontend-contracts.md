@@ -257,10 +257,13 @@ ou mudança é auditado sem guardar o conteúdo da prescrição na auditoria.
 
 | Endpoint | Entrada | Resposta |
 | --- | --- | --- |
-| `POST /documents` | Multipart com `title` e `file`, e `patient_id` para profissional | 201, documento com resultado da extração |
+| `POST /documents` | Multipart com `title` e `file`, `patient_id` para profissional e `document_kind=exam` para exame | 201, documento com resultado da extração |
 | `GET /documents` | `patient_id` para profissional, `limit` e `cursor` opcionais | 200, `{items, next_cursor}` |
 | `GET /documents/{document_id}/download` | Sessão com acesso ao documento | 200, anexo original |
-| `POST /documents/{document_id}/verify` | Sessão com acesso, envia `{extracted_text}` revisado | 200, documento com texto verificado |
+| `POST /documents/{document_id}/verify` | Revisão humana do texto OCR: `{extracted_text}` | 200, documento com texto revisado |
+| `POST /documents/{document_id}/receipt` | Paciente dono confirma recebimento de documento enviado por profissional; sem corpo | 204 |
+| `POST /documents/{document_id}/clinical-validation` | Fisioterapeuta com vínculo ativo e acesso explícito envia `{decision: "validated"}` ou `{decision: "rejected"}` | 200, documento com decisão clínica |
+| `GET /documents/{document_id}/events` | Participante com acesso ao documento; `limit` (1–100) e `cursor` opcionais | 200, `{items, next_cursor}` |
 | `POST /documents/{document_id}/access/{professional_id}` | Paciente dono concede acesso ao profissional do vínculo ativo | 204 |
 | `DELETE /documents/{document_id}/access/{professional_id}` | Paciente dono revoga a permissão do profissional | 204 |
 
@@ -275,5 +278,84 @@ tipo declarado e assinatura e entrega os arquivos somente como anexos autenticad
 `ocr_status` é `completed`, `failed` ou `unsupported`. Quando alguma página
 do PDF não tiver camada de texto, o documento exige transcrição manual. O usuário pode revisar uma
 extração ou enviar uma transcrição manual não vazia de até 20.000 caracteres.
-`is_verified` registra essa ação humana. O original e o resultado inicial da
-extração são preservados. Os eventos de auditoria não contêm arquivos nem texto clínico.
+`is_verified` registra somente a revisão do texto OCR, nunca a validação clínica.
+O original e o resultado inicial da extração são preservados. Os eventos de
+auditoria não contêm arquivos nem texto clínico.
+
+### Origem, recebimento e validação clínica (BE-07)
+
+`uploaded_by` é o UUID da conta que enviou o arquivo; `uploaded_by_role` guarda
+`PATIENT` ou `PROFESSIONAL` no momento do envio; `patient_id` identifica o dono
+do documento. `origin_status` vale `patient_account` ou
+`linked_professional_account` conforme a conta autenticada e, no segundo caso,
+o vínculo ativo no momento do envio. Isso comprova qual conta fez o upload, não a autenticidade
+de um laudo emitido por terceiros. `document_kind=exam` identifica arquivos que
+podem receber decisão clínica; o padrão `other` preserva os clientes antigos e
+não rotula documentos históricos como exames. Documentos antigos têm o papel do
+remetente preenchido pela migration `0013_document_origin_validation`; seu estado
+clínico é `not_applicable`, mesmo se o OCR já tiver sido revisado. Um novo exame
+começa em `pending`.
+O campo de papel permanece temporariamente anulável no banco para que instâncias
+antigas possam concluir uploads durante a troca de versão; a nova API resolve
+esses casos pela conta autora. Novos uploads já gravam o papel explicitamente.
+
+| Aspecto | Estados e transições | Responsável |
+| --- | --- | --- |
+| Origem do upload | `uploaded_by_role` é fixado no upload e não muda | Conta autenticada; profissional precisa de vínculo ativo |
+| Revisão OCR | `is_verified=false` → `true` após `POST /verify` | Paciente pode revisar seu próprio envio; profissional com acesso pode revisar enquanto não houver decisão clínica final |
+| Recebimento | `receipt_status=pending` → `confirmed` para envio profissional; `not_applicable` para envio do paciente | Paciente dono, opcional, via `POST /receipt` |
+| Decisão clínica | Para `document_kind=exam`, `clinical_status=pending` → `validated` ou `rejected`, uma única vez; `other` fica `not_applicable` | Fisioterapeuta com vínculo ativo **e permissão individual ao documento** |
+
+Um envio profissional **não** pede revisão OCR ao paciente:
+`patient_ocr_review_required=false`, mesmo quando `is_verified=false`. O paciente
+continua podendo baixar o original e, se quiser, confirmar recebimento; essa
+confirmação não valida origem ou conteúdo clínico. Para envio do paciente,
+`patient_ocr_review_required=true` até que alguém autorizado revise/transcreva
+o OCR. A decisão clínica nunca é automática pelo papel do remetente nem pela
+revisão do OCR. Após decisão clínica, o OCR fica congelado; nova decisão retorna
+409 e exige um fluxo futuro de correção formal.
+
+`POST /verify` retorna 403 se o paciente tentar revisar OCR de um envio
+profissional. `POST /receipt` retorna 409 para envio do paciente e é idempotente
+para envio profissional. A decisão clínica retorna 403 para paciente, 404 sem
+vínculo ativo ou sem permissão individual, 409 para `other` ou se já houver decisão e 422 para
+`decision` inválida. Revogação do vínculo ou da permissão impede novas ações e
+leituras profissionais; o paciente mantém o histórico. Respostas de documentos
+usam `Cache-Control: no-store`.
+
+Exemplo de resposta após envio profissional (UUIDs e texto fictícios):
+
+```json
+{
+  "id": "22222222-2222-4222-8222-222222222222",
+  "patient_id": "11111111-1111-4111-8111-111111111111",
+  "uploaded_by": "33333333-3333-4333-8333-333333333333",
+  "uploaded_by_role": "PROFESSIONAL",
+  "origin_status": "linked_professional_account",
+  "document_kind": "exam",
+  "title": "Exame fictício",
+  "file_name": "exame.pdf",
+  "content_type": "application/pdf",
+  "size_bytes": 1024,
+  "ocr_status": "completed",
+  "ocr_error": null,
+  "extracted_text": "Resultado fictício",
+  "is_verified": false,
+  "verified_at": null,
+  "patient_ocr_review_required": false,
+  "receipt_status": "pending",
+  "receipt_confirmed_at": null,
+  "clinical_status": "pending",
+  "clinical_reviewed_by": null,
+  "clinical_reviewed_at": null,
+  "created_at": "2026-01-02T15:30:00Z"
+}
+```
+
+`GET /events` devolve eventos de estado em ordem decrescente de
+`(created_at, id)`; use `next_cursor` com o mesmo documento até vir `null`.
+Cada item contém somente `{id, actor_id, action, created_at}`. Inclui upload,
+revisão OCR, confirmação de recebimento, decisão clínica e concessão/revogação
+de acesso. Auditorias anteriores à migration permanecem disponíveis. O frontend
+deve usar `patient_ocr_review_required`, `receipt_status` e `clinical_status`
+separadamente; não inferir decisão clínica a partir de `is_verified`.

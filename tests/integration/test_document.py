@@ -1,7 +1,7 @@
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from PIL import Image
@@ -50,10 +50,13 @@ def pdf(content=None):
     return output.getvalue()
 
 
-def upload(client, content, *, title="Synthetic document", name="test.pdf", mime="application/pdf", patient_id=None):
+def upload(client, content, *, title="Synthetic document", name="test.pdf", mime="application/pdf",
+           patient_id=None, document_kind=None):
     fields = {"title": title}
     if patient_id is not None:
         fields["patient_id"] = patient_id
+    if document_kind is not None:
+        fields["document_kind"] = document_kind
     return client.post(DOCUMENTS, data=fields, files={"file": (name, content, mime)}, headers=ORIGIN)
 
 
@@ -66,6 +69,8 @@ def test_private_upload_download_and_review(client, storage):
     row = response.json()
     assert row["patient_id"] == patient["id"]
     assert row["uploaded_by"] == patient["user_id"]
+    assert row["origin_status"] == "patient_account"
+    assert row["document_kind"] == "other"
     assert datetime.fromisoformat(row["created_at"]).microsecond == 0
     assert row["ocr_status"] == "completed"
     assert row["extracted_text"] == "Synthetic extraction"
@@ -101,6 +106,9 @@ def test_private_upload_download_and_review(client, storage):
         assert {event.action for event in events} == {
             "document_uploaded", "document_downloaded", "document_ocr_reviewed",
         }
+        persisted._uploaded_by_role = None  # Simulate a write by an older API during rollout.
+        db.commit()
+    assert client.get(DOCUMENTS).json()["items"][0]["uploaded_by_role"] == "PATIENT"
 
 
 def test_document_specific_grants_and_link_revocation(client, storage):
@@ -108,6 +116,8 @@ def test_document_specific_grants_and_link_revocation(client, storage):
     clinician_cookies = dict(client.cookies)
     clinician_file = upload(client, pdf(), patient_id=patient["id"]).json()
     assert clinician_file["ocr_status"] == "unsupported"
+    assert client.post(f"{DOCUMENTS}/{clinician_file['id']}/clinical-validation",
+                       headers=ORIGIN, json={"decision": "validated"}).status_code == 409
     sign_in(client, "patient")
     patient_file = upload(client, pdf()).json()
     patient_url = f"{DOCUMENTS}/{patient_file['id']}"
@@ -152,6 +162,131 @@ def test_document_specific_grants_and_link_revocation(client, storage):
     assert transition(client, next_link, "accept").status_code == 200
     assert client.get(DOCUMENTS, params=professional_filters).json()["items"] == []
     assert client.get(f"{patient_url}/download").status_code == 404
+
+
+def test_professional_upload_has_separate_receipt_and_clinical_decision(client, storage):
+    clinician, patient, link = linked_accounts(client)
+    row = upload(client, pdf(b"Synthetic clinical example"), patient_id=patient["id"],
+                 document_kind="exam").json()
+    path = f"{DOCUMENTS}/{row['id']}"
+    assert row["uploaded_by"] == clinician["user_id"]
+    assert row["uploaded_by_role"] == "PROFESSIONAL"
+    assert row["origin_status"] == "linked_professional_account"
+    assert row["document_kind"] == "exam"
+    assert row["patient_ocr_review_required"] is False
+    assert row["receipt_status"] == "pending"
+    assert row["clinical_status"] == "pending"
+    assert row["clinical_reviewed_by"] is None
+    assert row["is_verified"] is False
+
+    sign_in(client, "patient")
+    assert client.post(f"{path}/verify", headers=ORIGIN,
+                       json={"extracted_text": "Patient revision"}).status_code == 403
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "validated"}).status_code == 403
+    assert client.post(f"{path}/receipt", headers=ORIGIN).status_code == 204
+    assert client.post(f"{path}/receipt", headers=ORIGIN).status_code == 204
+    listed = client.get(DOCUMENTS).json()["items"][0]
+    assert listed["receipt_status"] == "confirmed"
+    assert listed["receipt_confirmed_at"] is not None
+    assert listed["clinical_status"] == "pending"
+
+    sign_in(client, "clinician")
+    assert client.post(f"{path}/receipt", headers=ORIGIN).status_code == 403
+    reviewed = client.post(f"{path}/verify", headers=ORIGIN,
+                           json={"extracted_text": "Reviewed synthetic text"})
+    assert reviewed.status_code == 200
+    assert reviewed.json()["is_verified"] is True
+    assert reviewed.json()["clinical_status"] == "pending"
+    decision = client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                           json={"decision": "validated"})
+    assert decision.status_code == 200
+    assert decision.json()["clinical_status"] == "validated"
+    assert decision.json()["clinical_reviewed_by"] == clinician["user_id"]
+    assert decision.json()["clinical_reviewed_at"] is not None
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "approved"}).status_code == 422
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "rejected"}).status_code == 409
+    assert client.post(f"{path}/verify", headers=ORIGIN,
+                       json={"extracted_text": "Late edit"}).status_code == 409
+
+    events = client.get(f"{path}/events").json()["items"]
+    assert {event["action"] for event in events} == {
+        "document_uploaded", "document_receipt_confirmed", "document_ocr_reviewed",
+        "document_clinical_validated",
+    }
+    assert all("Synthetic clinical example" not in str(event) for event in events)
+    assert sum(event["action"] == "document_receipt_confirmed" for event in events) == 1
+    sign_in(client, "patient")
+    assert transition(client, link, "revoke").status_code == 204
+    assert client.get(f"{path}/events").status_code == 200
+    sign_in(client, "clinician")
+    assert client.get(f"{path}/events").status_code == 404
+
+
+def test_patient_upload_retains_ocr_review_and_requires_grant_for_clinical_decision(client, storage):
+    clinician, _patient, link = linked_accounts(client)
+    sign_in(client, "patient")
+    row = upload(client, pdf(), document_kind="exam").json()
+    path = f"{DOCUMENTS}/{row['id']}"
+    assert row["uploaded_by_role"] == "PATIENT"
+    assert row["document_kind"] == "exam"
+    assert row["patient_ocr_review_required"] is True
+    assert row["receipt_status"] == "not_applicable"
+    assert client.post(f"{path}/receipt", headers=ORIGIN).status_code == 409
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "rejected"}).status_code == 403
+    reviewed = client.post(f"{path}/verify", headers=ORIGIN,
+                           json={"extracted_text": "Patient transcription"})
+    assert reviewed.status_code == 200
+    assert reviewed.json()["patient_ocr_review_required"] is False
+
+    sign_in(client, "clinician")
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "rejected"}).status_code == 404
+    sign_in(client, "patient")
+    assert client.post(f"{path}/access/{clinician['id']}", headers=ORIGIN).status_code == 204
+    sign_in(client, "clinician")
+    rejected = client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                           json={"decision": "rejected"})
+    assert rejected.status_code == 200
+    assert rejected.json()["clinical_status"] == "rejected"
+    assert rejected.json()["clinical_reviewed_by"] == clinician["user_id"]
+    cursor = None
+    actions = []
+    while True:
+        params = {"limit": 1}
+        if cursor:
+            params["cursor"] = cursor
+        page = client.get(f"{path}/events", params=params).json()
+        actions.extend(event["action"] for event in page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert set(actions) == {
+        "document_uploaded", "document_ocr_reviewed", "document_access_granted",
+        "document_clinical_rejected",
+    }
+    assert client.get(f"{path}/events", params={"cursor": "invalid"}).status_code == 422
+    sign_in(client, "patient")
+    assert transition(client, link, "revoke").status_code == 204
+    sign_in(client, "clinician")
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "validated"}).status_code == 404
+
+
+def test_document_kind_is_validated(client, storage):
+    account(client, "PATIENT", "owner")
+    assert upload(client, pdf(), document_kind="unknown").status_code == 422
+
+
+def test_document_state_endpoints_require_authentication(client):
+    path = f"{DOCUMENTS}/{uuid4()}"
+    assert client.get(f"{path}/events").status_code == 401
+    assert client.post(f"{path}/receipt", headers=ORIGIN).status_code == 401
+    assert client.post(f"{path}/clinical-validation", headers=ORIGIN,
+                       json={"decision": "validated"}).status_code == 401
 
 
 def test_rejects_malicious_uploads_and_reports_bounded_ocr_failure(client, storage):

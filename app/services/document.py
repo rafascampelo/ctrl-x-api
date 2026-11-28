@@ -2,6 +2,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import PurePath
 from threading import BoundedSemaphore
+from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -11,7 +12,14 @@ from app.core.document_config import MAX_UPLOAD_BYTES, DocumentSettings
 from app.models.document import DocumentGrant, PrivateDocument
 from app.models.user import Role, User
 from app.repositories import care, document
-from app.schemas.document import DocumentResponse, DocumentReview, UploadFields
+from app.repositories.auth import utc
+from app.schemas.document import (
+    ClinicalDecision,
+    DocumentEventResponse,
+    DocumentResponse,
+    DocumentReview,
+    UploadFields,
+)
 from app.services import document_ocr
 from app.services.care import own_profile
 
@@ -91,7 +99,9 @@ def upload(db: Session, user: User, fields: UploadFields, data: bytes,
         raise HTTPException(503, "Private document storage is unavailable") from None
     try:
         row = PrivateDocument(
-            patient_id=patient_id, uploaded_by=user.id, storage_key=storage_key,
+            patient_id=patient_id, uploaded_by=user.id, _uploaded_by_role=user.role.value,
+            document_kind=fields.document_kind, storage_key=storage_key,
+            clinical_status="pending" if fields.document_kind == "exam" else "not_applicable",
             title=fields.title, file_name=filename, content_type=mime, size_bytes=len(data),
             ocr_status=status, raw_text=text, ocr_error=error,
             created_at=datetime.now(UTC).replace(microsecond=0),
@@ -136,10 +146,63 @@ def download(db: Session, user: User, document_id: str):
 
 def review(db: Session, user: User, document_id: str, data: DocumentReview):
     row = authorized_document(db, user, document_id)
+    if user.role == Role.PATIENT and row.uploaded_by_role == Role.PROFESSIONAL.value:
+        raise HTTPException(403, "Only the professional may review this extraction")
+    if row.clinical_status in {"validated", "rejected"}:
+        raise HTTPException(409, "Clinical decision already recorded")
     row.reviewed_text = data.extracted_text
     row.reviewed_by = user.id
     row.verified_at = datetime.now(UTC).replace(microsecond=0)
     return save(db, user, row, "ocr_reviewed")
+
+
+def confirm_receipt(db: Session, user: User, document_id: str):
+    if user.role != Role.PATIENT:
+        raise HTTPException(403, "Forbidden")
+    row = authorized_document(db, user, document_id)
+    if row.uploaded_by_role != Role.PROFESSIONAL.value:
+        raise HTTPException(409, "Receipt confirmation is not applicable")
+    if row.receipt_confirmed_at is None:
+        row.receipt_confirmed_at = datetime.now(UTC).replace(microsecond=0)
+        care.audit(db, user, "document_receipt_confirmed", row.id, row.patient_id)
+        db.commit()
+
+
+def clinical_decision(db: Session, user: User, document_id: str, data: ClinicalDecision):
+    if user.role != Role.PROFESSIONAL:
+        raise HTTPException(403, "Forbidden")
+    row = authorized_document(db, user, document_id)
+    if row.document_kind != "exam":
+        raise HTTPException(409, "Clinical validation applies only to exams")
+    if row.clinical_status != "pending":
+        raise HTTPException(409, "Clinical decision already recorded")
+    row.clinical_status = data.decision
+    row.clinical_reviewed_by = user.id
+    row.clinical_reviewed_at = datetime.now(UTC).replace(microsecond=0)
+    return save(db, user, row, f"clinical_{data.decision}")
+
+
+def events(db: Session, user: User, document_id: str, cursor: str | None, limit: int):
+    row = authorized_document(db, user, document_id)
+    position = None
+    if cursor is not None:
+        try:
+            timestamp, event_id = cursor.split("|", 1)
+            timestamp = datetime.fromisoformat(timestamp)
+            if timestamp.tzinfo is None:
+                raise ValueError
+            position = utc(timestamp), str(UUID(event_id))
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Invalid cursor") from None
+    rows = document.events(db, row.id, row.patient_id, position, limit)
+    items = [DocumentEventResponse.model_validate(event) for event in rows[:limit]]
+    next_cursor = None
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        next_cursor = f"{utc(last.created_at).isoformat()}|{last.id}"
+    care.audit(db, user, "document_history_viewed", row.id, row.patient_id)
+    db.commit()
+    return {"items": items, "next_cursor": next_cursor}
 
 
 def change_access(db: Session, user: User, document_id: str, professional_id: str, grant: bool):

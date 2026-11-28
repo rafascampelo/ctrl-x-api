@@ -189,6 +189,8 @@ seleciona os idiomas (padrão `por+eng`). O resultado do OCR fica pendente de
 revisão humana. PDFs digitalizados exigem transcrição manual. O processamento
 automático limita a extração a 20 páginas, 20.000 caracteres e 20 segundos
 por documento. Veja o [contrato de documentos](docs/frontend-contracts.md#documentos-privados-e-ocr).
+O mesmo contrato descreve a separação entre autoria, revisão OCR, confirmação
+de recebimento e decisão clínica em documentos de exames.
 
 ## Prerequisites (Windows)
 - Python 3.12+, Docker Desktop with Linux containers / Compose v2
