@@ -6,23 +6,23 @@ As respostas autenticadas possuem `Cache-Control: no-store`.
 
 ## Autenticação
 
+**Contrato vigente de renovação:** [BE-03](session-management.md).
+
 | Método e rota | Entrada | Sucesso |
 | --- | --- | --- |
 | `POST /auth/register` | `email`, `password` (12–128 caracteres), `full_name`, `role`; profissional exige `crefito_region` e `crefito_number` | 201, `{id, email, role}` |
-| `POST /auth/login` | `email`, `password` | 200, `{id, email, role}` e cookie `ctrlx_access` |
+| `POST /auth/login` | `email`, `password` | 200, `{id, email, role}` e cookies `ctrlx_access` e `ctrlx_refresh` |
 | `GET /auth/me` | Cookie | 200, `{id, email, role}` |
-| `POST /auth/refresh` | Cookie válido e Origin | 204, tempo restante e cookie atualizado quando elegível |
+| `POST /auth/refresh` | Cookie `ctrlx_refresh` e Origin | 204, novos cookies; 401 se expirado/revogado, 409 em renovação concorrente |
 | `POST /auth/logout` | Cookie e Origin | 204, revoga sessão e remove cookie |
 
-Cookie HttpOnly, host-only, SameSite=None e Secure fora de desenvolvimento;
-development usa SameSite=Lax sem Secure. Validade de 900 segundos.
+Cookies HttpOnly, host-only, SameSite=None e Secure fora de desenvolvimento;
+development usa SameSite=Lax sem Secure. Access token válido por 900 segundos.
 `POST /auth/login`, `GET /auth/me` e `POST /auth/refresh` expõem
-`X-Session-Remaining` com os segundos restantes. A renovação é solicitada
-pelo frontend nos últimos dois minutos, quando há atividade recente em uma
-tela privada. Ela estende a mesma sessão por até 15 minutos, com limite
-total de oito horas desde o login. A API exige um JWT ainda válido.
-Na expiração ou ao receber 401 em uma sessão autenticada, o frontend descarta
-o cache privado em memória e volta ao login. Login limitado a cinco
+`X-Session-Remaining` com os segundos restantes. O refresh rotativo funciona
+mesmo após expirar o access token. Seu limite inicial absoluto é de 7 dias e
+o limite por inatividade é de 24 horas. Em 401 do refresh, o frontend volta ao
+login; em 409, aguarda a outra aba atualizar o cookie. Login limitado a cinco
 tentativas por conta em 300 segundos, com 429 e `Retry-After`.
 
 ## Perfis e vínculos

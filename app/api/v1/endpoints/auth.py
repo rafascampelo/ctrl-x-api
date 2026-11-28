@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import ceil
 from typing import Annotated
 
@@ -25,6 +25,7 @@ from app.services import auth
 router = APIRouter(prefix="/auth", tags=["auth"], responses={
     422: {"model": ErrorResponse, "description": "Invalid request payload"},
 })
+REFRESH_COOKIE = "ctrlx_refresh"
 
 
 def _cookie_samesite() -> str:
@@ -58,7 +59,7 @@ def register(data: Registration, db: Annotated[Session, Depends(get_db)]):
              responses={
                  200: {"description": "User and host-only ctrlx_access JWT cookie. "
                        f"HttpOnly; Path=/; Max-Age={SESSION_DURATION_SECONDS}; SameSite=None. "
-                       "Secure outside development. No refresh token.",
+                       "Secure outside development. Rotating refresh cookie is also issued.",
                        "headers": {"Set-Cookie": {"schema": {"type": "string"}},
                                    "Cache-Control": {"schema": {"type": "string"}},
                                    SESSION_REMAINING_HEADER: {"schema": {"type": "integer"}}}},
@@ -69,7 +70,11 @@ def register(data: Registration, db: Annotated[Session, Depends(get_db)]):
              })
 def login(data: Credentials, response: Response, db: Annotated[Session, Depends(get_db)]):
     user = auth.authenticate(db, data)
-    _set_access_cookie(response, auth.start_session(db, user), SESSION_DURATION_SECONDS)
+    access, refresh = auth.start_session(db, user)
+    _set_access_cookie(response, access, SESSION_DURATION_SECONDS)
+    response.set_cookie(REFRESH_COOKIE, refresh, max_age=get_settings().refresh_days * 86400,
+                        httponly=True, secure=get_settings().app_env != "development",
+                        samesite=_cookie_samesite(), path="/api/v1/auth")
     response.headers["Cache-Control"] = "no-store"
     response.headers[SESSION_REMAINING_HEADER] = str(SESSION_DURATION_SECONDS)
     return user
@@ -96,16 +101,18 @@ def me(request: Request, response: Response, user: Annotated[User, Depends(curre
     401: {"model": ErrorResponse, "description": "Missing, expired, invalid or revoked session"},
     403: {"model": ErrorResponse, "description": "Missing or untrusted Origin"},
 })
-def refresh(request: Request, user: Annotated[User, Depends(current_user)],
-            db: Annotated[Session, Depends(get_db)]):
-    token, expires_at = auth.renew_session(
-        db, user, request.state.auth_session_id, request.state.auth_token_expires_at,
-        request.state.auth_session_started_at,
+def refresh(request: Request, db: Annotated[Session, Depends(get_db)],
+            _origin: Annotated[None, Depends(require_trusted_origin)]):
+    token, refresh_token, expires_at = auth.rotate_refresh(
+        db, request.cookies.get(REFRESH_COOKIE, ""),
     )
     response = Response(status_code=204)
-    seconds = _set_session_remaining(response, expires_at)
-    if token is not None:
-        _set_access_cookie(response, token, seconds)
+    _set_session_remaining(response, datetime.now(UTC) + timedelta(seconds=SESSION_DURATION_SECONDS))
+    _set_access_cookie(response, token, SESSION_DURATION_SECONDS)
+    response.set_cookie(REFRESH_COOKIE, refresh_token,
+                        max_age=max(0, ceil((expires_at - datetime.now(UTC)).total_seconds())),
+                        httponly=True, secure=get_settings().app_env != "development",
+                        samesite=_cookie_samesite(), path="/api/v1/auth")
     return response
 
 
@@ -118,12 +125,15 @@ def refresh(request: Request, user: Annotated[User, Depends(current_user)],
                  403: {"model": ErrorResponse, "description": "Missing or untrusted Origin"},
              })
 def logout(request: Request, db: Annotated[Session, Depends(get_db)]):
+    refresh_credential = request.cookies.get(REFRESH_COOKIE, "")
+    revoked_by_refresh = auth.revoke_refresh(db, refresh_credential) if refresh_credential else False
     try:
         user = current_user(request, db)
     except HTTPException as error:
         if error.status_code != 401:
             raise
-        audit(db, "logout_anonymous")
+        if not revoked_by_refresh:
+            audit(db, "logout_anonymous")
     else:
         db.execute(update(AuthSession).where(
             AuthSession.id == request.state.auth_session_id,
@@ -133,6 +143,9 @@ def logout(request: Request, db: Annotated[Session, Depends(get_db)]):
     db.commit()
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
     response.delete_cookie(COOKIE_NAME, path="/", httponly=True,
+                           secure=get_settings().app_env != "development",
+                           samesite=_cookie_samesite())
+    response.delete_cookie(REFRESH_COOKIE, path="/api/v1/auth", httponly=True,
                            secure=get_settings().app_env != "development",
                            samesite=_cookie_samesite())
     return response
