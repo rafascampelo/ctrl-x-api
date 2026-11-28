@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -24,9 +24,14 @@ PatientUser = Annotated[User, Depends(require_role(Role.PATIENT))]
 def own_entries(response: Response, user: PatientUser, db: Database,
                 start: AwareDatetime | None = None, end: AwareDatetime | None = None,
                 cursor: Annotated[str | None, Query(max_length=100)] = None,
-                limit: Annotated[int, Query(ge=1, le=100)] = 20):
+                limit: Annotated[int, Query(ge=1, le=100)] = 20,
+                region: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+                min_intensity: Annotated[int | None, Query(ge=0, le=10)] = None,
+                max_intensity: Annotated[int | None, Query(ge=0, le=10)] = None,
+                order: Literal["asc", "desc"] = "desc"):
     response.headers["Cache-Control"] = "no-store"
-    return service.list_own_entries(db, user, start, end, cursor, limit)
+    return service.list_own_entries(db, user, start, end, cursor, limit,
+                                    region, min_intensity, max_intensity, order)
 
 
 @router.post("/me/pain-entries", response_model=PainResponse, status_code=201)
@@ -51,6 +56,11 @@ def delete(entry_id: UUID, user: PatientUser, db: Database):
 def entries(patient_id: UUID, response: Response, user: Authenticated, db: Database,
             start: AwareDatetime | None = None, end: AwareDatetime | None = None,
             cursor: Annotated[str | None, Query(max_length=100)] = None,
-            limit: Annotated[int, Query(ge=1, le=100)] = 20):
+            limit: Annotated[int, Query(ge=1, le=100)] = 20,
+            region: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+            min_intensity: Annotated[int | None, Query(ge=0, le=10)] = None,
+            max_intensity: Annotated[int | None, Query(ge=0, le=10)] = None,
+            order: Literal["asc", "desc"] = "desc"):
     response.headers["Cache-Control"] = "no-store"
-    return service.list_entries(db, user, str(patient_id), start, end, cursor, limit)
+    return service.list_entries(db, user, str(patient_id), start, end, cursor, limit,
+                                region, min_intensity, max_intensity, order)

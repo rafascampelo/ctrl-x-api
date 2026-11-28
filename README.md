@@ -1,6 +1,7 @@
 # Ctrl X Backend
 
 Sessões com refresh rotativo: [BE-03](docs/session-management.md).
+Controles e limitações de segurança: [BE-02](docs/api-security.md).
 
 Operação e readiness do deploy: [BE-01](docs/deploy-stability.md).
 
