@@ -18,8 +18,6 @@ password_hash = PasswordHash.recommended()
 DUMMY_HASH = password_hash.hash("not-a-real-password-for-timing")
 COOKIE_NAME = "ctrlx_access"
 SESSION_DURATION_SECONDS = 900
-SESSION_RENEWAL_WINDOW_SECONDS = 120
-SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
 SESSION_REMAINING_HEADER = "X-Session-Remaining"
 cookie_auth = APIKeyCookie(name=COOKIE_NAME, auto_error=False)
 

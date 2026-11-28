@@ -1,3 +1,6 @@
+import hashlib
+import hmac
+import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -5,15 +8,14 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.security import (
     DUMMY_HASH,
     SESSION_DURATION_SECONDS,
-    SESSION_MAX_AGE_SECONDS,
-    SESSION_RENEWAL_WINDOW_SECONDS,
     create_access_token,
     password_hash,
 )
-from app.models.auth import AuthSession
+from app.models.auth import AuthSession, UsedRefreshToken
 from app.models.user import Patient, Professional, Role, User
 from app.repositories.auth import audit, reserve_login_attempt, utc
 from app.repositories.users import by_email
@@ -55,42 +57,92 @@ def authenticate(db: Session, data: Credentials) -> User:
     return user
 
 
-def start_session(db: Session, user: User) -> str:
+def refresh_digest(token: str) -> str:
+    return hmac.new(get_settings().secret_key.get_secret_value().encode(),
+                    token.encode(), hashlib.sha256).hexdigest()
+
+
+def new_refresh(session_id: str) -> str:
+    return session_id + "." + secrets.token_urlsafe(32)
+
+
+def start_session(db: Session, user: User) -> tuple[str, str]:
     issued_at = datetime.now(UTC).replace(microsecond=0)
+    session_id = str(uuid4())
+    refresh = new_refresh(session_id)
+    settings = get_settings()
     session = AuthSession(
-        id=str(uuid4()), user_id=user.id,
+        id=session_id, user_id=user.id, refresh_hash=refresh_digest(refresh),
+        refresh_expires_at=issued_at + timedelta(days=settings.refresh_days),
+        refresh_idle_expires_at=issued_at + timedelta(hours=settings.refresh_idle_hours),
         expires_at=issued_at + timedelta(seconds=SESSION_DURATION_SECONDS),
     )
     db.add(session)
     token = create_access_token(user, session, issued_at, issued_at)
     audit(db, "login_succeeded", user.id)
     db.commit()
-    return token
+    return token, refresh
 
 
-def renew_session(db: Session, user: User, session_id: str, token_expires_at: datetime,
-                  started_at: datetime) -> tuple[str | None, datetime]:
-    # Lock and reload after authentication so concurrent renewals or logout share the same state.
+def rotate_refresh(db: Session, credential: str) -> tuple[str, str, datetime]:
+    try:
+        session_id, secret = credential.split(".", 1)
+        from uuid import UUID
+        session_id = str(UUID(session_id))
+        if len(secret) < 40 or len(secret) > 100:
+            raise ValueError
+    except (ValueError, AttributeError):
+        raise HTTPException(401, "Not authenticated") from None
     session = db.get(AuthSession, session_id, with_for_update=True, populate_existing=True)
     now = datetime.now(UTC)
-    if (session is None or session.user_id != user.id or session.revoked_at is not None
-            or min(utc(session.expires_at), token_expires_at) <= now):
-        raise HTTPException(401, "Not authenticated")
-
-    expires_at = utc(session.expires_at)
+    invalid = HTTPException(401, "Not authenticated")
+    if (session is None or session.revoked_at is not None or session.refresh_hash is None
+            or session.refresh_expires_at is None or session.refresh_idle_expires_at is None):
+        raise invalid
+    digest = refresh_digest(credential)
+    used = db.get(UsedRefreshToken, digest)
+    if used is not None and used.session_id == session.id:
+        # A concurrent tab may still hold the previous cookie briefly.
+        if now - utc(used.rotated_at) <= timedelta(seconds=5):
+            raise HTTPException(409, "Refresh already rotated")
+        session.revoked_at = now
+        audit(db, "refresh_reused", session.user_id)
+        db.commit()
+        raise invalid
+    if not hmac.compare_digest(digest, session.refresh_hash):
+        raise invalid
+    if now >= utc(session.refresh_expires_at) or now >= utc(session.refresh_idle_expires_at):
+        session.revoked_at = now
+        db.commit()
+        raise invalid
+    user = db.get(User, session.user_id)
+    if user is None:
+        raise invalid
     issued_at = now.replace(microsecond=0)
-    if expires_at - now <= timedelta(seconds=SESSION_RENEWAL_WINDOW_SECONDS):
-        renewal = min(
-            issued_at + timedelta(seconds=SESSION_DURATION_SECONDS),
-            started_at + timedelta(seconds=SESSION_MAX_AGE_SECONDS),
-        )
-        if renewal > expires_at:
-            expires_at = session.expires_at = renewal
-            audit(db, "session_renewed", user.id)
-
-    # A second tab with the previous JWT can receive the expiry already set by the first.
-    token = None
-    if expires_at > token_expires_at:
-        token = create_access_token(user, session, issued_at, started_at)
+    db.add(UsedRefreshToken(token_hash=session.refresh_hash, session_id=session.id, rotated_at=now))
+    refresh = new_refresh(session.id)
+    session.refresh_hash = refresh_digest(refresh)
+    session.refresh_idle_expires_at = min(utc(session.refresh_expires_at),
+                                           now + timedelta(hours=get_settings().refresh_idle_hours))
+    session.expires_at = issued_at + timedelta(seconds=SESSION_DURATION_SECONDS)
+    token = create_access_token(user, session, issued_at, issued_at)
+    audit(db, "session_renewed", user.id)
     db.commit()
-    return token, expires_at
+    return token, refresh, utc(session.refresh_expires_at)
+
+
+def revoke_refresh(db: Session, credential: str) -> bool:
+    try:
+        from uuid import UUID
+        session_id = str(UUID(credential.split(".", 1)[0]))
+    except (ValueError, AttributeError):
+        return False
+    session = db.get(AuthSession, session_id, with_for_update=True, populate_existing=True)
+    if session is None or session.revoked_at is not None:
+        return False
+    if not hmac.compare_digest(refresh_digest(credential), session.refresh_hash or ""):
+        return False
+    session.revoked_at = datetime.now(UTC)
+    audit(db, "logout_succeeded", session.user_id)
+    db.commit()
+    return True

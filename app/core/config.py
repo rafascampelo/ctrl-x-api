@@ -34,6 +34,22 @@ class Settings(DatabaseSettings, CorsSettings):
     jwt_issuer: str = "ctrl-x-api"
     jwt_audience: str = "ctrl-x-web"
     app_env: str = "development"
+    refresh_days: int = 7
+    refresh_idle_hours: int = 24
+
+    @field_validator("refresh_days")
+    @classmethod
+    def validate_refresh_days(cls, value: int) -> int:
+        if not 1 <= value <= 30:
+            raise ValueError("REFRESH_DAYS must be between 1 and 30")
+        return value
+
+    @field_validator("refresh_idle_hours")
+    @classmethod
+    def validate_refresh_idle_hours(cls, value: int) -> int:
+        if not 1 <= value <= 168:
+            raise ValueError("REFRESH_IDLE_HOURS must be between 1 and 168")
+        return value
 
     @field_validator("secret_key")
     @classmethod

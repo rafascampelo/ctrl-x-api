@@ -6,23 +6,23 @@ As respostas autenticadas possuem `Cache-Control: no-store`.
 
 ## Autenticação
 
+**Contrato vigente de renovação:** [BE-03](session-management.md).
+
 | Método e rota | Entrada | Sucesso |
 | --- | --- | --- |
 | `POST /auth/register` | `email`, `password` (12–128 caracteres), `full_name`, `role`; profissional exige `crefito_region` e `crefito_number` | 201, `{id, email, role}` |
-| `POST /auth/login` | `email`, `password` | 200, `{id, email, role}` e cookie `ctrlx_access` |
+| `POST /auth/login` | `email`, `password` | 200, `{id, email, role}` e cookies `ctrlx_access` e `ctrlx_refresh` |
 | `GET /auth/me` | Cookie | 200, `{id, email, role}` |
-| `POST /auth/refresh` | Cookie válido e Origin | 204, tempo restante e cookie atualizado quando elegível |
+| `POST /auth/refresh` | Cookie `ctrlx_refresh` e Origin | 204, novos cookies; 401 se expirado/revogado, 409 em renovação concorrente |
 | `POST /auth/logout` | Cookie e Origin | 204, revoga sessão e remove cookie |
 
-Cookie HttpOnly, host-only, SameSite=None e Secure fora de desenvolvimento;
-development usa SameSite=Lax sem Secure. Validade de 900 segundos.
+Cookies HttpOnly, host-only, SameSite=None e Secure fora de desenvolvimento;
+development usa SameSite=Lax sem Secure. Access token válido por 900 segundos.
 `POST /auth/login`, `GET /auth/me` e `POST /auth/refresh` expõem
-`X-Session-Remaining` com os segundos restantes. A renovação é solicitada
-pelo frontend nos últimos dois minutos, quando há atividade recente em uma
-tela privada. Ela estende a mesma sessão por até 15 minutos, com limite
-total de oito horas desde o login. A API exige um JWT ainda válido.
-Na expiração ou ao receber 401 em uma sessão autenticada, o frontend descarta
-o cache privado em memória e volta ao login. Login limitado a cinco
+`X-Session-Remaining` com os segundos restantes. O refresh rotativo funciona
+mesmo após expirar o access token. Seu limite inicial absoluto é de 7 dias e
+o limite por inatividade é de 24 horas. Em 401 do refresh, o frontend volta ao
+login; em 409, aguarda a outra aba atualizar o cookie. Login limitado a cinco
 tentativas por conta em 300 segundos, com 429 e `Retry-After`.
 
 ## Perfis e vínculos
@@ -112,10 +112,10 @@ Erros de validação omitem os valores recebidos.
 | Método e rota | Entrada | Sucesso |
 | --- | --- | --- |
 | `POST /me/pain-entries` | Paciente: `{region, intensity, description?, occurred_at?}` | 201, entrada persistida |
-| `GET /me/pain-entries` | Paciente da sessão, com `limit`, `cursor`, `start`, `end` opcionais | 200, `{items, next_cursor}` |
+| `GET /me/pain-entries` | Paciente da sessão, com filtros e paginação opcionais | 200, `{items, next_cursor}` |
 | `PATCH /pain-entries/{entry_id}` | Paciente dono: subconjunto não vazio dos campos de criação | 200, entrada atualizada |
 | `DELETE /pain-entries/{entry_id}` | Paciente dono; sem corpo | 204 |
-| `GET /patients/{patient_id}/pain-entries` | Paciente dono ou profissional com vínculo ativo; `limit`, `cursor`, `start`, `end` opcionais | 200, `{items, next_cursor}` |
+| `GET /patients/{patient_id}/pain-entries` | Paciente dono ou profissional com vínculo ativo; filtros e paginação opcionais | 200, `{items, next_cursor}` |
 
 Entrada tem `{id, patient_id, region, intensity, description, occurred_at,
 created_at, updated_at}`. IDs são UUIDs; `patient_id` vem da sessão na criação,
@@ -132,13 +132,47 @@ UTC e `occurred_at` tem precisão de segundos (frações são descartadas).
 `created_at` e `updated_at` são controlados pelo servidor. Converta datas para o
 fuso do paciente na interface.
 
-Lista em ordem decrescente de `(occurred_at, id)`, com cursor exclusivo opaco;
-`limit` de 1 a 100, padrão 20. Reenvie `next_cursor` como parâmetro URL usando
-`URLSearchParams`, preservando os filtros; null encerra a paginação. `start`
+Lista por `(occurred_at, id)`, em ordem decrescente por padrão. `order=asc` inverte
+a ordem; `order=desc` mantém o padrão. O cursor é exclusivo e opaco; `limit` vai
+de 1 a 100, padrão 20. Reenvie `next_cursor` como parâmetro URL usando
+`URLSearchParams`, preservando filtros e ordem; null encerra a paginação. `start`
 inclui o instante inicial; `end` exclui o final. Ambos exigem timezone e, se
 enviados juntos, `start < end`. Sem filtros, a consulta inclui todo o histórico,
 sempre paginado. Alterações concorrentes de `occurred_at` podem mover entradas
 entre páginas; recarregue a lista após editar.
+
+`region` filtra por região exata após remover espaços externos (1–100 caracteres;
+a comparação de maiúsculas e acentos segue a collation do banco). `min_intensity`
+e `max_intensity` são limites inclusivos entre 0 e 10; juntos exigem mínimo não
+maior que máximo. Filtros inválidos retornam 422. As mesmas opções valem para
+as duas rotas de leitura. O índice existente
+`ix_pain_entries_patient_time_id (patient_id, occurred_at, id)` sustenta o
+escopo por paciente, o período e a ordenação paginada. Os filtros de região e
+intensidade são aplicados dentro desse escopo; se o volume por paciente crescer
+muito, avaliar `EXPLAIN` no MySQL com dados representativos antes de acrescentar
+índices.
+
+Exemplo de consulta profissional após aceite do vínculo:
+
+```http
+GET /api/v1/patients/11111111-1111-4111-8111-111111111111/pain-entries?region=Joelho%20esquerdo&min_intensity=4&max_intensity=7&start=2026-01-01T00%3A00%3A00Z&end=2026-02-01T00%3A00%3A00Z&order=desc&limit=20
+```
+
+```json
+{
+  "items": [{
+    "id": "22222222-2222-4222-8222-222222222222",
+    "patient_id": "11111111-1111-4111-8111-111111111111",
+    "region": "Joelho esquerdo",
+    "intensity": 5,
+    "description": "Exemplo fictício",
+    "occurred_at": "2026-01-02T15:30:00Z",
+    "created_at": "2026-01-02T15:31:00Z",
+    "updated_at": "2026-01-02T15:31:00Z"
+  }],
+  "next_cursor": null
+}
+```
 
 ```json
 {"region":"Joelho esquerdo","intensity":5,"description":"Exemplo fictício","occurred_at":"2026-01-02T12:30:00-03:00"}

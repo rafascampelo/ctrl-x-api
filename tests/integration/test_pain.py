@@ -110,6 +110,16 @@ def test_professional_without_active_link_cannot_read_diary(client):
     assert history(client, patient).status_code == 404
 
 
+def test_rejected_link_cannot_read_diary(client):
+    professional = account(client, 'PROFESSIONAL', 'professional')
+    patient = account(client, 'PATIENT', 'patient')
+    create(client)
+    link = request(client, professional).json()['id']
+    sign_in(client, 'professional')
+    assert transition(client, link, 'reject').status_code == 204
+    assert history(client, patient).status_code == 404
+
+
 def test_editing_professional_name_preserves_existing_active_link(client):
     professional = account(client, 'PROFESSIONAL', 'professional')
     patient = account(client, 'PATIENT', 'patient')
@@ -171,6 +181,67 @@ def test_pagination_ties_and_date_filter(client):
                   {'start': '2026-01-03T00:00:00Z', 'end': '2026-01-02T00:00:00Z'},
                   {'cursor': f'2026-01-02T00:00:00|{uuid4()}'}):
         assert history(client, patient, **query).status_code == 422
+
+
+def test_professional_filters_order_pagination_and_access_audit(client):
+    professional = account(client, 'PROFESSIONAL', 'professional')
+    unrelated_patient = account(client, 'PATIENT', 'unrelated')
+    create(client, region='Private example')
+    patient = account(client, 'PATIENT', 'patient')
+    entries = [
+        create(client, region='Left knee', intensity=2),
+        create(client, region='Left knee', intensity=5),
+        create(client, region='Left knee', intensity=8),
+        create(client, region='Back', intensity=5),
+        create(client, region='Left knee', intensity=5,
+               occurred_at='2026-01-03T12:30:00Z'),
+    ]
+    link = request(client, professional).json()['id']
+    sign_in(client, 'professional')
+    assert history(client, patient, region='Left knee').status_code == 404
+    assert transition(client, link, 'accept').status_code == 200
+    assert history(client, unrelated_patient).status_code == 404
+
+    params = {'region': ' Left knee ', 'min_intensity': 2, 'max_intensity': 5,
+              'start': '2026-01-02T15:30:00Z', 'end': '2026-01-03T12:30:00Z',
+              'order': 'asc', 'limit': 1}
+    found = []
+    while True:
+        response = history(client, patient, **params)
+        assert response.status_code == 200
+        assert response.headers['cache-control'] == 'no-store'
+        page = response.json()
+        found.extend(page['items'])
+        if page['next_cursor'] is None:
+            break
+        params['cursor'] = page['next_cursor']
+    assert [item['id'] for item in found] == sorted(
+        (entries[0]['id'], entries[1]['id']),
+    )
+    assert all(item['description'] == PAYLOAD['description'] for item in found)
+    assert [item['id'] for item in history(
+        client, patient, region='Left knee', min_intensity=5, max_intensity=8,
+        order='desc',
+    ).json()['items']] == [entries[4]['id'], *sorted(
+        (entries[1]['id'], entries[2]['id']), reverse=True,
+    )]
+
+    for query in ({'region': ' '}, {'region': 'x' * 101},
+                  {'min_intensity': -1}, {'max_intensity': 11},
+                  {'min_intensity': 8, 'max_intensity': 5},
+                  {'order': 'newest'}):
+        assert history(client, patient, **query).status_code == 422
+
+    with next(app.dependency_overrides[get_db]()) as db:
+        events = list(db.scalars(select(CareAuditEvent).where(
+            CareAuditEvent.actor_id == professional['user_id'],
+            CareAuditEvent.action == 'pain_entries_viewed',
+        )))
+        assert len(events) == 3
+        assert all(event.patient_id == patient['id'] for event in events)
+        assert all(PAYLOAD['description'] not in str(event.__dict__) for event in events)
+    assert transition(client, link, 'revoke').status_code == 204
+    assert history(client, patient, **params).status_code == 404
 
 
 @pytest.mark.parametrize('method,path,payload', [
