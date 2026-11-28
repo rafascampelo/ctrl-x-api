@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -50,15 +51,21 @@ def change_entry(db: Session, user: User, entry_id: str, data: PainUpdate | None
 
 
 def list_entries(db: Session, user: User, patient_id: str, start: datetime | None,
-                 end: datetime | None, cursor: str | None, limit: int):
+                 end: datetime | None, cursor: str | None, limit: int,
+                 region: str | None = None, min_intensity: int | None = None,
+                 max_intensity: int | None = None, order: Literal["asc", "desc"] = "desc"):
     authorize_patient(db, user, patient_id)
-    return _list_entries(db, user, patient_id, start, end, cursor, limit)
+    return _list_entries(db, user, patient_id, start, end, cursor, limit,
+                         region, min_intensity, max_intensity, order)
 
 
 def list_own_entries(db: Session, user: User, start: datetime | None, end: datetime | None,
-                     cursor: str | None, limit: int):
+                     cursor: str | None, limit: int, region: str | None = None,
+                     min_intensity: int | None = None, max_intensity: int | None = None,
+                     order: Literal["asc", "desc"] = "desc"):
     patient = patient_owner(db, user)
-    return _list_entries(db, user, patient.id, start, end, cursor, limit)
+    return _list_entries(db, user, patient.id, start, end, cursor, limit,
+                         region, min_intensity, max_intensity, order)
 
 
 def cursor_position(cursor: str | None):
@@ -74,12 +81,21 @@ def cursor_position(cursor: str | None):
 
 
 def _list_entries(db: Session, user: User, patient_id: str, start: datetime | None,
-                  end: datetime | None, cursor: str | None, limit: int):
+                  end: datetime | None, cursor: str | None, limit: int,
+                  region: str | None, min_intensity: int | None,
+                  max_intensity: int | None, order: Literal["asc", "desc"]):
     start = utc(start) if start is not None else None
     end = utc(end) if end is not None else None
     if start is not None and end is not None and start >= end:
         raise HTTPException(422, "Invalid date range")
-    rows = pain.entries(db, patient_id, start, end, cursor_position(cursor), limit)
+    if min_intensity is not None and max_intensity is not None and min_intensity > max_intensity:
+        raise HTTPException(422, "Invalid intensity range")
+    if region is not None:
+        region = region.strip()
+        if not region:
+            raise HTTPException(422, "Invalid region")
+    rows = pain.entries(db, patient_id, start, end, cursor_position(cursor), limit,
+                        region, min_intensity, max_intensity, order)
     items = [PainResponse.model_validate(entry) for entry in rows[:limit]]
     next_cursor = None
     if len(rows) > limit:

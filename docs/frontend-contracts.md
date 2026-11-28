@@ -108,10 +108,10 @@ Erros de validação omitem os valores recebidos.
 | Método e rota | Entrada | Sucesso |
 | --- | --- | --- |
 | `POST /me/pain-entries` | Paciente: `{region, intensity, description?, occurred_at?}` | 201, entrada persistida |
-| `GET /me/pain-entries` | Paciente da sessão, com `limit`, `cursor`, `start`, `end` opcionais | 200, `{items, next_cursor}` |
+| `GET /me/pain-entries` | Paciente da sessão, com filtros e paginação opcionais | 200, `{items, next_cursor}` |
 | `PATCH /pain-entries/{entry_id}` | Paciente dono: subconjunto não vazio dos campos de criação | 200, entrada atualizada |
 | `DELETE /pain-entries/{entry_id}` | Paciente dono; sem corpo | 204 |
-| `GET /patients/{patient_id}/pain-entries` | Paciente dono ou profissional com vínculo ativo; `limit`, `cursor`, `start`, `end` opcionais | 200, `{items, next_cursor}` |
+| `GET /patients/{patient_id}/pain-entries` | Paciente dono ou profissional com vínculo ativo; filtros e paginação opcionais | 200, `{items, next_cursor}` |
 
 Entrada tem `{id, patient_id, region, intensity, description, occurred_at,
 created_at, updated_at}`. IDs são UUIDs; `patient_id` vem da sessão na criação,
@@ -128,13 +128,47 @@ UTC e `occurred_at` tem precisão de segundos (frações são descartadas).
 `created_at` e `updated_at` são controlados pelo servidor. Converta datas para o
 fuso do paciente na interface.
 
-Lista em ordem decrescente de `(occurred_at, id)`, com cursor exclusivo opaco;
-`limit` de 1 a 100, padrão 20. Reenvie `next_cursor` como parâmetro URL usando
-`URLSearchParams`, preservando os filtros; null encerra a paginação. `start`
+Lista por `(occurred_at, id)`, em ordem decrescente por padrão. `order=asc` inverte
+a ordem; `order=desc` mantém o padrão. O cursor é exclusivo e opaco; `limit` vai
+de 1 a 100, padrão 20. Reenvie `next_cursor` como parâmetro URL usando
+`URLSearchParams`, preservando filtros e ordem; null encerra a paginação. `start`
 inclui o instante inicial; `end` exclui o final. Ambos exigem timezone e, se
 enviados juntos, `start < end`. Sem filtros, a consulta inclui todo o histórico,
 sempre paginado. Alterações concorrentes de `occurred_at` podem mover entradas
 entre páginas; recarregue a lista após editar.
+
+`region` filtra por região exata após remover espaços externos (1–100 caracteres;
+a comparação de maiúsculas e acentos segue a collation do banco). `min_intensity`
+e `max_intensity` são limites inclusivos entre 0 e 10; juntos exigem mínimo não
+maior que máximo. Filtros inválidos retornam 422. As mesmas opções valem para
+as duas rotas de leitura. O índice existente
+`ix_pain_entries_patient_time_id (patient_id, occurred_at, id)` sustenta o
+escopo por paciente, o período e a ordenação paginada. Os filtros de região e
+intensidade são aplicados dentro desse escopo; se o volume por paciente crescer
+muito, avaliar `EXPLAIN` no MySQL com dados representativos antes de acrescentar
+índices.
+
+Exemplo de consulta profissional após aceite do vínculo:
+
+```http
+GET /api/v1/patients/11111111-1111-4111-8111-111111111111/pain-entries?region=Joelho%20esquerdo&min_intensity=4&max_intensity=7&start=2026-01-01T00%3A00%3A00Z&end=2026-02-01T00%3A00%3A00Z&order=desc&limit=20
+```
+
+```json
+{
+  "items": [{
+    "id": "22222222-2222-4222-8222-222222222222",
+    "patient_id": "11111111-1111-4111-8111-111111111111",
+    "region": "Joelho esquerdo",
+    "intensity": 5,
+    "description": "Exemplo fictício",
+    "occurred_at": "2026-01-02T15:30:00Z",
+    "created_at": "2026-01-02T15:31:00Z",
+    "updated_at": "2026-01-02T15:31:00Z"
+  }],
+  "next_cursor": null
+}
+```
 
 ```json
 {"region":"Joelho esquerdo","intensity":5,"description":"Exemplo fictício","occurred_at":"2026-01-02T12:30:00-03:00"}
