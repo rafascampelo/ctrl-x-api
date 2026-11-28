@@ -1,5 +1,7 @@
 # Ctrl X Backend
 
+Controles e limitações de segurança: [BE-02](docs/api-security.md).
+
 Operação e readiness do deploy: [BE-01](docs/deploy-stability.md).
 
 ## Diário de dor
