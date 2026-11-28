@@ -39,6 +39,10 @@ tentativas por conta em 300 segundos, com 429 e `Retry-After`.
 | `POST /me/professional-links/{link_id}/reject` | Profissional destinatário; pedido pendente, sem corpo | 204, pedido recusado |
 | `POST /me/professional-links/{link_id}/revoke` | Um dos participantes, sem corpo | 204, inclusive se já revogado |
 
+Os vínculos retornam `patient: {full_name, email}` e
+`professional: {full_name, email}`, preservando `patient_id` e
+`professional_id`. Veja [BE-05](connection-details.md) para um exemplo completo.
+
 Perfil tem `{id, user_id, role, full_name}`. `id` identifica o perfil de paciente
 ou profissional. `user_id` identifica a conta e corresponde a `id` de `/auth/me`.
 Usar o ID de perfil nos parâmetros `patient_id` e `professional_id`.

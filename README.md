@@ -1,5 +1,6 @@
 # Ctrl X Backend
 
+Identificação em solicitações e vínculos: [BE-05](docs/connection-details.md).
 Sessões com refresh rotativo: [BE-03](docs/session-management.md).
 Controles e limitações de segurança: [BE-02](docs/api-security.md).
 
