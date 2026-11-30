@@ -29,13 +29,14 @@ def account(client, role, name, verified=True):
         'email': email, 'password': PASSWORD, 'full_name': f'Fake {name}', 'role': role,
         **registration,
     })
-    assert response.status_code == 201
+    assert response.status_code == 202
     sign_in(client, name)
+    user_id = client.get('/api/v1/auth/me').json()['id']
     if role == 'PROFESSIONAL' and verified:
         # Synthetic trusted review fixture only. No production path verifies a registration.
         with next(app.dependency_overrides[get_db]()) as db:
             professional = db.scalar(select(Professional).where(
-                Professional.user_id == response.json()['id'],
+                Professional.user_id == user_id,
             ))
             professional.verification_status = 'verified'
             professional.verified_at = datetime.now(UTC)

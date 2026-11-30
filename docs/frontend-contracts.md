@@ -10,7 +10,7 @@ As respostas autenticadas possuem `Cache-Control: no-store`.
 
 | Método e rota | Entrada | Sucesso |
 | --- | --- | --- |
-| `POST /auth/register` | `email`, `password` (12–128 caracteres), `full_name`, `role`; profissional exige `crefito_region` e `crefito_number` | 201, `{id, email, role}` |
+| `POST /auth/register` | `email`, `password` (12–128 caracteres), `full_name`, `role`; profissional exige `crefito_region` e `crefito_number` | 202, `{detail}` genérico idêntico para cadastro novo ou já existente; autenticar com `POST /auth/login` |
 | `POST /auth/login` | `email`, `password` | 200, `{id, email, role}` e cookies `ctrlx_access` e `ctrlx_refresh` |
 | `GET /auth/me` | Cookie | 200, `{id, email, role}` |
 | `POST /auth/refresh` | Cookie `ctrlx_refresh` e Origin | 204, novos cookies; 401 se expirado/revogado, 409 em renovação concorrente |

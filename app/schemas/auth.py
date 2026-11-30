@@ -51,5 +51,9 @@ class UserResponse(BaseModel):
     role: Role
 
 
+class RegistrationAcknowledgement(BaseModel):
+    detail: str
+
+
 class ErrorResponse(BaseModel):
     detail: str

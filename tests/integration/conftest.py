@@ -2,7 +2,7 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -35,6 +35,13 @@ def client(monkeypatch):
         if os.environ.get("CI") == "true":
             pytest.fail("TEST_DATABASE_URL is required in CI")
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+
+        @event.listens_for(engine, "connect")
+        def enable_sqlite_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
         Base.metadata.create_all(engine)
 
     def db_override():
@@ -46,7 +53,7 @@ def client(monkeypatch):
         yield test_client
     app.dependency_overrides.clear()
     with Session(engine) as db:
-        for model in (DocumentGrant, PrivateDocument, PrescribedExercise, PrescriptionCompletion, Prescription,
+        for model in (DocumentGrant, PrivateDocument, PrescriptionCompletion, PrescribedExercise, Prescription,
                       ClinicalRecordAmendment, ClinicalRecord, CareAuditEvent, PainEntry,
                       ProfessionalLink, AuthEvent, UsedRefreshToken, AuthSession, LoginLimit,
                       Patient, CrefitoReview, Professional, User):

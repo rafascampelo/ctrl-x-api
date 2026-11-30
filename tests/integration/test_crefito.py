@@ -2,7 +2,6 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -45,8 +44,10 @@ def test_registration_requires_crefito_and_preserves_auth_contract(client):
     del data['crefito_region'], data['crefito_number']
     assert client.post('/api/v1/auth/register', headers=ORIGIN, json=data).status_code == 422
     created = client.post('/api/v1/auth/register', headers=ORIGIN, json=payload())
-    assert created.status_code == 201
-    assert set(created.json()) == {'id', 'email', 'role'}
+    assert created.status_code == 202
+    assert created.json() == {
+        'detail': 'If the email can be registered, sign in with the submitted credentials.'
+    }
     assert client.post('/api/v1/auth/login', headers=ORIGIN, json={
         'email': payload()['email'], 'password': PASSWORD,
     }).status_code == 200
@@ -61,8 +62,8 @@ def test_registration_requires_crefito_and_preserves_auth_contract(client):
     duplicate = client.post('/api/v1/auth/register', headers=ORIGIN, json=payload(
         email='another-synthetic@example.test', crefito_number='12345-F',
     ))
-    assert duplicate.status_code == 409
-    assert duplicate.json() == {'detail': 'Unable to register with these details'}
+    assert duplicate.status_code == 202
+    assert duplicate.json() == created.json()
 
 
 def test_declared_crefito_allows_access_only_during_active_link(client):
@@ -120,17 +121,17 @@ def test_mysql_crefito_constraint_and_concurrent_registration(client):
 
     def create(index):
         with Session(engine) as db:
-            try:
-                register(db, Registration(**payload(email=f'race-{index}@example.test')))
-                return 201
-            except HTTPException as exc:
-                return exc.status_code
+            return register(db, Registration(**payload(email=f'race-{index}@example.test')))
 
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            assert sorted(pool.map(create, range(2))) == [201, 409]
+            assert list(pool.map(create, range(2))) == [None, None]
         with Session(engine) as db:
-            row = db.scalar(select(Professional))
+            profiles = list(db.scalars(
+                select(Professional).where(Professional.crefito_number == '12345-F')
+            ))
+            assert len(profiles) == 1
+            row = profiles[0]
             row.verification_status = 'verified'
             with pytest.raises(OperationalError, match="ck_professional_verification"):
                 db.commit()
