@@ -1,3 +1,4 @@
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -7,6 +8,7 @@ from test_clinical_record import linked_accounts
 
 from app.db.session import get_db
 from app.main import app
+from app.models.prescription import PrescriptionCompletion
 from app.models.professional_link import CareAuditEvent
 
 ME = "/api/v1/me/prescriptions"
@@ -110,6 +112,27 @@ def test_exercise_completion_appears_in_timeline_and_calendar(client):
             "prescription_completion_created",
             "prescription_progress_viewed",
         }
+
+
+def test_legacy_completion_without_exercise_remains_readable(client):
+    _, patient, _ = linked_accounts(client)
+    routine = create(client, patient)
+    with next(app.dependency_overrides[get_db]()) as db:
+        db.add(PrescriptionCompletion(
+            prescription_id=routine["id"],
+            completed_at=datetime(2026, 1, 1, tzinfo=UTC),
+            occurrence_date=date(2026, 1, 1),
+            responsible_user_id=patient["user_id"],
+        ))
+        db.commit()
+
+    sign_in(client, "patient")
+    response = client.get(ME)
+    assert response.status_code == 200
+    legacy = response.json()["items"][0]["completions"][0]
+    assert legacy["exercise_id"] is None
+    assert legacy["occurrence_date"] == "2026-01-01"
+    assert legacy["responsible_user_id"] == patient["user_id"]
 
 
 def test_prescriptions_respect_ownership_and_revocation(client):
