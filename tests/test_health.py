@@ -25,6 +25,28 @@ def test_database_readiness_executes_query(monkeypatch):
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_mysql_engine_has_bounded_pool_and_io(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    session.get_engine.cache_clear()
+    settings = SimpleNamespace(database_url=SimpleNamespace(
+        get_secret_value=lambda: "mysql+pymysql://user:fake@localhost:3306/test"
+    ))
+    with patch("app.db.session.create_engine") as create, patch(
+        "app.db.session.get_settings", return_value=settings
+    ):
+        session.get_engine()
+    options = create.call_args.kwargs
+    assert options["pool_pre_ping"] is True
+    assert options["pool_recycle"] == 1800
+    assert options["pool_timeout"] == 5
+    assert options["connect_args"] == {
+        "connect_timeout": 5, "read_timeout": 15, "write_timeout": 15,
+    }
+    session.get_engine.cache_clear()
+
+
 @pytest.mark.parametrize("failure", [
     ValueError("synthetic invalid configuration"),
     OperationalError(None, None, ConnectionError("synthetic connection failure")),

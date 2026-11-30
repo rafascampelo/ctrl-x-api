@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -41,16 +41,31 @@ class ExerciseResponse(ExerciseInput):
 class CompletionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    exercise_id: UUID
+    occurrence_date: date
     notes: ClinicalNotes | None = None
 
 
-class CompletionResponse(CompletionCreate):
+class CompletionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    prescription_id: UUID
+    exercise_id: UUID | None
+    occurrence_date: date | None
+    responsible_user_id: UUID | None = None
+    notes: ClinicalNotes | None = None
     completed_at: datetime
 
     _utc = field_validator("completed_at")(utc)
+
+
+class ExerciseProgress(BaseModel):
+    occurrence_date: date
+    exercise_count: int
+    completed_count: int
+    completed_exercise_ids: list[UUID]
+    is_complete: bool
 
 
 class PrescriptionResponse(PrescriptionFields):

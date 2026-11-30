@@ -3,9 +3,10 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import CheckConstraint, Computed, DateTime, Enum, ForeignKey, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.models.user import Patient, Professional
 
 
 class LinkStatus(str, enum.Enum):
@@ -43,6 +44,8 @@ class ProfessionalLink(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    patient: Mapped[Patient] = relationship()
+    professional: Mapped[Professional] = relationship()
 
 
 class CareAuditEvent(Base):

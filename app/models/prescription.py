@@ -1,7 +1,16 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -51,9 +60,15 @@ class PrescribedExercise(Base):
 
 class PrescriptionCompletion(Base):
     __tablename__ = "prescription_completions"
-    __table_args__ = (Index("ix_completion_prescription_time", "prescription_id", "completed_at", "id"),)
+    __table_args__ = (
+        Index("ix_completion_prescription_time", "prescription_id", "completed_at", "id"),
+        UniqueConstraint("exercise_id", "occurrence_date", name="uq_exercise_occurrence_completion"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     prescription_id: Mapped[str] = mapped_column(ForeignKey("prescriptions.id"))
+    exercise_id: Mapped[str | None] = mapped_column(ForeignKey("prescribed_exercises.id"))
+    occurrence_date: Mapped[date | None] = mapped_column(Date)
+    responsible_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str | None] = mapped_column(Text)

@@ -72,7 +72,8 @@ def test_api_replaces_itself_without_running_migrations(monkeypatch):
         assert start_api.main() == 0
         db.assert_not_called()
     args = execute.call_args.args[1]
-    assert args[-3:] == ['--port', '8080', '--no-access-log']
+    assert args[-5:] == ['--port', '8080', '--no-access-log',
+                         '--timeout-graceful-shutdown', '20']
     assert '--reload' not in args
 
 
