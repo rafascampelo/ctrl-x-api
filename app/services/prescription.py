@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.idempotency import finish
@@ -54,14 +55,53 @@ def log_completion(db: Session, user: User, prescription_id: str, data: Completi
     patient = patient_owner(db, user)
     if prescription.scoped_prescription_id(db, patient.id, prescription_id) is None:
         raise HTTPException(404, "Prescription not found")
+    if prescription.exercise(db, prescription_id, str(data.exercise_id)) is None:
+        raise HTTPException(404, "Exercise not found")
+    existing = prescription.completion(db, str(data.exercise_id), data.occurrence_date)
+    if existing is not None:
+        return CompletionResponse.model_validate(existing), False
+
     completion = PrescriptionCompletion(
-        prescription_id=prescription_id, notes=data.notes,
+        prescription_id=prescription_id,
+        exercise_id=str(data.exercise_id),
+        occurrence_date=data.occurrence_date,
+        responsible_user_id=user.id,
+        notes=data.notes,
         completed_at=datetime.now(UTC).replace(microsecond=0),
     )
     db.add(completion)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        existing = prescription.completion(db, str(data.exercise_id), data.occurrence_date)
+        if existing is None:
+            raise
+        return CompletionResponse.model_validate(existing), False
     result = CompletionResponse.model_validate(completion)
     care.audit(db, user, "prescription_completion_created", completion.id, patient.id)
     finish(idempotency, result)
     db.commit()
-    return result
+    return result, True
+
+
+def exercise_progress(db: Session, user: User, patient_id: str | None, prescription_id: str,
+                     occurrence_date):
+    patient = (patient_owner(db, user) if patient_id is None
+               else authorize_patient(db, user, patient_id))
+    routine = db.get(Prescription, prescription_id)
+    if routine is None or routine.patient_id != patient.id:
+        raise HTTPException(404, "Prescription not found")
+    rows = prescription.occurrence_completions(db, prescription_id, occurrence_date)
+    completed_ids = [row.exercise_id for row in rows if row.exercise_id is not None]
+    exercise_count = len(routine.exercises)
+    completed_count = len(set(completed_ids))
+    care.audit(db, user, "prescription_progress_viewed", prescription_id, patient.id)
+    db.commit()
+    return {
+        "occurrence_date": occurrence_date,
+        "exercise_count": exercise_count,
+        "completed_count": completed_count,
+        "completed_exercise_ids": completed_ids,
+        "is_complete": completed_count == exercise_count,
+    }

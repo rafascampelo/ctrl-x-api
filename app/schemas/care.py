@@ -15,11 +15,19 @@ class LinkRequest(BaseModel):
     professional_id: UUID
 
 
+class LinkIdentity(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    full_name: str
+    email: str
+
+
 class LinkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     patient_id: UUID
     professional_id: UUID
+    patient: LinkIdentity
+    professional: LinkIdentity
     status: LinkStatus
     created_at: datetime
     accepted_at: datetime | None

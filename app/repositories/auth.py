@@ -29,8 +29,19 @@ def audit(db: Session, action: str, user_id: str | None = None) -> None:
 
 def reserve_login_attempt(db: Session, email: str) -> int:
     """Atomically reserve an attempt, returning seconds until retry when blocked."""
+    retry_after = reserve_request_attempt(db, "", email, LOGIN_ATTEMPTS, LOGIN_WINDOW_SECONDS)
+    if retry_after:
+        audit(db, "login_blocked")
+        db.commit()
+    return retry_after
+
+
+def reserve_request_attempt(db: Session, scope: str, subject: str,
+                            attempts: int, window_seconds: int) -> int:
+    """Share fixed-window limits across replicas without storing raw identifiers."""
     key = hmac.new(
-        get_settings().secret_key.get_secret_value().encode(), email.encode(), hashlib.sha256,
+        get_settings().secret_key.get_secret_value().encode(),
+        (scope + "\x00" + subject if scope else subject).encode(), hashlib.sha256,
     ).hexdigest()
     now = datetime.now(UTC)
     # DATETIME(0) may round fractional seconds up, placing the start in the future.
@@ -43,15 +54,14 @@ def reserve_login_attempt(db: Session, email: str) -> int:
     db.execute(statement)
     limit = db.scalar(select(LoginLimit).where(LoginLimit.key == key).with_for_update())
     now = datetime.now(UTC)
-    reset_at = utc(limit.window_start) + timedelta(seconds=LOGIN_WINDOW_SECONDS)
+    reset_at = utc(limit.window_start) + timedelta(seconds=window_seconds)
     if now >= reset_at:
         limit.window_start = now.replace(microsecond=0)
         limit.attempts = 0
-        reset_at = limit.window_start + timedelta(seconds=LOGIN_WINDOW_SECONDS)
-    if limit.attempts >= LOGIN_ATTEMPTS:
-        audit(db, "login_blocked")
+        reset_at = limit.window_start + timedelta(seconds=window_seconds)
+    if limit.attempts >= attempts:
         db.commit()
-        return min(LOGIN_WINDOW_SECONDS, max(1, math.ceil((reset_at - now).total_seconds())))
+        return min(window_seconds, max(1, math.ceil((reset_at - now).total_seconds())))
     limit.attempts += 1
     db.commit()
     return 0

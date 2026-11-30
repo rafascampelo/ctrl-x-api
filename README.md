@@ -1,6 +1,9 @@
 # Ctrl X Backend
 
 Criações com `Idempotency-Key`: [BE-04](docs/idempotency.md).
+Identificação em solicitações e vínculos: [BE-05](docs/connection-details.md).
+Sessões com refresh rotativo: [BE-03](docs/session-management.md).
+Controles e limitações de segurança: [BE-02](docs/api-security.md).
 
 Operação e readiness do deploy: [BE-01](docs/deploy-stability.md).
 
@@ -71,8 +74,9 @@ Login emite `ctrlx_access=<JWT>; HttpOnly; Path=/; Max-Age=900; SameSite=None`.
 `development` usa `SameSite=Lax` sem `Secure`. Cookie é host-only, sem `Domain`.
 Logout usa os mesmos atributos e `Max-Age=0`, com
 `Expires` no passado. Login, `/me` e logout retornam `Cache-Control: no-store`.
-JWT HS256 exige `sub`, `jti`, `iat`, `exp`, `iss` e `aud`. Expira após 15 minutos,
-sem refresh ou renovação deslizante. Cada requisição autenticada consulta a
+JWT HS256 exige `sub`, `jti`, `iat`, `exp`, `iss` e `aud`. Expira após 15 minutos;
+um cookie de refresh rotativo permite renovar a sessão conforme
+[BE-03](docs/session-management.md). Cada requisição autenticada consulta a
 sessão persistida, seu proprietário, expiração UTC e revogação. Logout afeta
 somente a sessão apresentada. Reutilizar seu JWT ainda não expirado retorna
 401. JWTs anteriores à migration de sessões exigem novo login.

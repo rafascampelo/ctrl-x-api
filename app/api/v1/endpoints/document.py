@@ -14,6 +14,7 @@ from app.core.document_config import MAX_MULTIPART_BYTES, MAX_UPLOAD_BYTES
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
+from app.repositories.auth import reserve_request_attempt
 from app.schemas.auth import ErrorResponse
 from app.schemas.document import DocumentPage, DocumentResponse, DocumentReview, UploadFields
 from app.services import document as service
@@ -89,6 +90,10 @@ def list_documents(
 })
 async def upload(request: Request, response: Response, db: Database, user: Authenticated):
     response.headers.update(NO_STORE)
+    retry_after = reserve_request_attempt(db, "upload", user.id, 20, 3600)
+    if retry_after:
+        raise HTTPException(429, "Too many document uploads",
+                            headers={"Retry-After": str(retry_after)})
     fields, data, filename, content_type = await parse_upload(request)
     return await run_in_threadpool(service.upload, db, user, fields, data, filename, content_type,
                                    request.headers.get("Idempotency-Key"))

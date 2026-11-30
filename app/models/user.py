@@ -45,6 +45,10 @@ class Patient(Base):
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
     user: Mapped[User] = relationship(back_populates="patient")
 
+    @property
+    def email(self) -> str:
+        return self.user.email
+
 
 class Professional(Base):
     __tablename__ = "professionals"
@@ -74,3 +78,7 @@ class Professional(Base):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_reference: Mapped[str | None] = mapped_column(String(255))
     user: Mapped[User] = relationship(back_populates="professional")
+
+    @property
+    def email(self) -> str:
+        return self.user.email

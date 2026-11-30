@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from test_auth import ORIGIN, PASSWORD
@@ -14,7 +14,8 @@ from test_auth import ORIGIN, PASSWORD
 from app.db.session import get_db
 from app.main import app
 from app.models.professional_link import CareAuditEvent, LinkStatus, ProfessionalLink
-from app.models.user import Professional, User
+from app.models.user import Professional, Role, User
+from app.repositories import care as care_repository
 from app.services.care import request_link, transition_link
 
 REGISTRATIONS = count(200000)
@@ -104,6 +105,13 @@ def test_link_consent_roles_isolation_and_revocation(client):
     assert response.status_code == 201
     link = response.json()
     assert link['status'] == 'pending'
+    assert link['patient'] == {'full_name': 'Fake patient', 'email': 'patient@example.test'}
+    assert link['professional'] == {
+        'full_name': 'Fake professional', 'email': 'professional@example.test',
+    }
+    assert link['patient_id'] == patient['id']
+    assert link['professional_id'] == professional['id']
+    assert 'password' not in response.text and 'crefito' not in response.text
     assert link['created_at'].endswith('Z')
     assert request(client, professional).status_code == 409
     assert transition(client, link['id'], 'accept').status_code == 403
@@ -118,6 +126,8 @@ def test_link_consent_roles_isolation_and_revocation(client):
     assert client.get(f"/api/v1/patients/{patient['id']}").status_code == 404
     accepted = transition(client, link['id'], 'accept')
     assert accepted.status_code == 200
+    assert accepted.json()['patient'] == link['patient']
+    assert accepted.json()['professional'] == link['professional']
     assert accepted.json()['accepted_at'].endswith('Z')
     assert transition(client, link['id'], 'accept').status_code == 409
     assert client.get(f"/api/v1/patients/{patient['id']}").status_code == 200
@@ -126,6 +136,9 @@ def test_link_consent_roles_isolation_and_revocation(client):
     assert transition(client, link['id'], 'revoke').status_code == 204
     assert transition(client, link['id'], 'revoke').status_code == 204
     assert client.get('/api/v1/me/professional-links').json()['items'][0]['status'] == 'revoked'
+    assert client.get('/api/v1/me/professional-links').json()['items'][0]['professional'] == (
+        link['professional']
+    )
     sign_in(client, 'professional')
     assert client.get(f"/api/v1/patients/{patient['id']}").status_code == 404
     assert transition(client, link['id'], 'accept').status_code == 409
@@ -160,10 +173,38 @@ def test_one_active_link_and_pagination(client):
     sign_in(client, 'patient')
     history = client.get('/api/v1/me/professional-links').json()['items']
     assert {link['status'] for link in history} == {'revoked', 'cancelled'}
+    assert all(link['patient']['email'] == 'patient@example.test' for link in history)
+    assert {link['professional']['email'] for link in history} == {
+        'first@example.test', 'second@example.test',
+    }
     assert all(link['closed_at'].endswith('Z') for link in history)
     replacement = request(client, second).json()['id']
     sign_in(client, 'second')
     assert transition(client, replacement, 'accept').status_code == 200
+
+
+def test_link_list_loads_identification_without_n_plus_one(client):
+    professionals = [account(client, 'PROFESSIONAL', f'linked-{index}') for index in range(3)]
+    patient = account(client, 'PATIENT', 'linked-patient')
+    for professional in professionals:
+        assert request(client, professional).status_code == 201
+    with next(app.dependency_overrides[get_db]()) as db:
+        selects = []
+
+        def count_select(_connection, _cursor, statement, _parameters, _context, _many):
+            if statement.lstrip().upper().startswith('SELECT'):
+                selects.append(statement)
+
+        event.listen(db.get_bind(), 'before_cursor_execute', count_select)
+        try:
+            links = care_repository.list_links(db, patient['id'], Role.PATIENT, None, 20)
+            assert {link.professional.email for link in links} == {
+                f'linked-{index}@example.test' for index in range(3)
+            }
+            assert all(link.patient.email == 'linked-patient@example.test' for link in links)
+        finally:
+            event.remove(db.get_bind(), 'before_cursor_execute', count_select)
+    assert len(selects) == 1
 
 
 def test_link_validation_and_audit_privacy(client):
@@ -320,6 +361,8 @@ def test_refusal_cancellation_and_patient_controlled_switch(client):
     history = client.get('/api/v1/me/professional-links').json()['items']
     assert len(history) == 5
     assert {link['status'] for link in history} == {'cancelled', 'rejected', 'revoked', 'active'}
+    assert all(link['patient']['email'] == 'patient@example.test' for link in history)
+    assert all(link['professional']['email'].endswith('@example.test') for link in history)
     with next(app.dependency_overrides[get_db]()) as db:
         actions = set(db.scalars(select(CareAuditEvent.action)))
         assert {'link_rejected', 'link_cancelled', 'link_superseded', 'link_revoked'} <= actions

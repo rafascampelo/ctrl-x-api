@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
@@ -39,6 +40,19 @@ app.include_router(document_router, prefix="/api/v1")
 app.include_router(history_router, prefix="/api/v1")
 app.include_router(pain_router, prefix="/api/v1")
 app.include_router(prescription_router, prefix="/api/v1")
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path.startswith("/api/v1"):
+        response.headers["Cache-Control"] = "no-store"
+    if os.environ.get("APP_ENV") == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
 
 
 @app.exception_handler(RequestValidationError)

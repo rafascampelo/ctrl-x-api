@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models.auth import AuthEvent, AuthSession, LoginLimit
+from app.models.auth import AuthEvent, AuthSession, LoginLimit, UsedRefreshToken
 from app.models.clinical_record import ClinicalRecord, ClinicalRecordAmendment
 from app.models.crefito_review import CrefitoReview
 from app.models.document import DocumentGrant, PrivateDocument
@@ -49,7 +49,7 @@ def client(monkeypatch):
     with Session(engine) as db:
         for model in (IdempotencyRecord, DocumentGrant, PrivateDocument, PrescribedExercise, PrescriptionCompletion, Prescription,
                       ClinicalRecordAmendment, ClinicalRecord, CareAuditEvent, PainEntry,
-                      ProfessionalLink, AuthEvent, AuthSession, LoginLimit,
+                      ProfessionalLink, AuthEvent, UsedRefreshToken, AuthSession, LoginLimit,
                       Patient, CrefitoReview, Professional, User):
             db.execute(delete(model))
         db.commit()
