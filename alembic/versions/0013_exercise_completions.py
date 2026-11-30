@@ -81,9 +81,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("uq_exercise_occurrence_completion", "prescription_completions", type_="unique")
     op.drop_constraint("fk_completion_responsible_user", "prescription_completions", type_="foreignkey")
     op.drop_constraint("fk_completion_exercise", "prescription_completions", type_="foreignkey")
+    op.drop_constraint("uq_exercise_occurrence_completion", "prescription_completions", type_="unique")
     op.drop_column("prescription_completions", "responsible_user_id")
     op.drop_column("prescription_completions", "occurrence_date")
     op.drop_column("prescription_completions", "exercise_id")

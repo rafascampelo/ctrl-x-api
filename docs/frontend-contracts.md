@@ -259,6 +259,15 @@ independentes. O progresso conta todos os exercícios da prescrição e
 `is_complete` é verdadeiro quando todos os exercícios obrigatórios da
 ocorrência foram concluídos.
 
+A conclusão retorna `{id, prescription_id, exercise_id, occurrence_date,
+responsible_user_id, completed_at, notes}`. Conclusões anteriores à BE-09
+permanecem no histórico com `exercise_id: null`; elas não são atribuídas
+automaticamente a um exercício e não contam para o progresso individual. A
+consulta de progresso retorna `{occurrence_date, exercise_count,
+completed_count, completed_exercise_ids, is_complete}`. Em ambos os endpoints
+de progresso, o profissional precisa manter vínculo ativo; o paciente só
+consulta a própria prescrição.
+
 As listagens aceitam `limit` e `cursor` e incluem exercícios, conclusões e autoria. O paciente mantém
 o acesso à prescrição e aos registros após o fim do vínculo. Cada acesso
 ou mudança é auditado sem guardar o conteúdo da prescrição na auditoria.
