@@ -228,6 +228,22 @@ O dashboard usa `pain.count`, `pain.average_intensity` e
 `pain.latest_intensity` do mesmo mês. Em meses sem registros, a média e a
 última intensidade são nulas. Uma intensidade registrada de zero é válida.
 
+### Atividade diária do fisioterapeuta
+
+| Endpoint | Parâmetros | Resposta |
+| --- | --- | --- |
+| `GET /professional/activity` | `date` (AAAA-MM-DD), `timezone` (IANA), `patient_id` opcional | `{items}` |
+
+A rota exige um fisioterapeuta autenticado. Sem `patient_id`, retorna eventos
+dos pacientes com vínculo ativo; com o filtro, o vínculo ativo é verificado
+novamente e um paciente sem autorização retorna 404. Cada item contém
+`id`, `patient_id`, `patient_name`, `category` (`pain` ou `exercise`),
+`title`, `summary`, `occurred_at`, `intensity` e `region`. Dores são filtradas
+por `occurred_at`; conclusões de exercícios, por `completed_at`. Os limites
+do dia são calculados no fuso informado e convertidos para UTC. O endpoint
+projeta registros existentes e audita a leitura sem copiar conteúdo clínico
+para os eventos de auditoria. As respostas usam `Cache-Control: no-store`.
+
 A migration `0007_pain_entries` cria a entidade e um índice por paciente/data/ID,
 sem tabelas adicionais de timeline ou calendário. `care_audit_events` registra
 `pain_entry_created`, `pain_entries_viewed`, `pain_entry_updated` e

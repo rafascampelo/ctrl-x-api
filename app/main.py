@@ -13,6 +13,7 @@ from app.api.v1.endpoints.document import router as document_router
 from app.api.v1.endpoints.history import router as history_router
 from app.api.v1.endpoints.pain import router as pain_router
 from app.api.v1.endpoints.prescription import router as prescription_router
+from app.api.v1.endpoints.professional_activity import router as professional_activity_router
 from app.core.config import CorsSettings
 from app.core.security import SESSION_REMAINING_HEADER
 from app.db.session import database_ready, get_engine
@@ -39,6 +40,7 @@ app.include_router(clinical_record_router, prefix="/api/v1")
 app.include_router(document_router, prefix="/api/v1")
 app.include_router(history_router, prefix="/api/v1")
 app.include_router(pain_router, prefix="/api/v1")
+app.include_router(professional_activity_router, prefix="/api/v1")
 app.include_router(prescription_router, prefix="/api/v1")
 
 
