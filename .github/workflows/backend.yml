@@ -73,6 +73,17 @@ jobs:
         run: python -m ruff check .
       - name: Validate isolated database target
         run: python -m scripts.ci_database
+      - name: Validate Alembic migration graph
+        run: |
+          python - <<'PY'
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+
+          heads = ScriptDirectory.from_config(Config("alembic.ini")).get_heads()
+          if len(heads) != 1:
+              raise SystemExit(f"Expected one Alembic head; found {len(heads)}: {heads}")
+          print(f"Alembic graph has one head: {heads[0]}")
+          PY
       - name: Validate Alembic upgrade, drift and downgrade
         run: |
           python -m alembic upgrade head
