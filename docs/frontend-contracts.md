@@ -243,13 +243,23 @@ finalização e adendos sem guardar conteúdo clínico na auditoria.
 | `POST /patients/{patient_id}/prescriptions` | Profissional com vínculo ativo | 201, prescrição |
 | `GET /patients/{patient_id}/prescriptions` | Profissional com vínculo ativo | 200, `{items, next_cursor}` |
 | `GET /me/prescriptions` | Paciente da sessão | 200, `{items, next_cursor}` |
-| `POST /me/prescriptions/{prescription_id}/completions` | Paciente dono, envia `{notes?}` | 201, conclusão |
+| `POST /me/prescriptions/{prescription_id}/completions` | Paciente dono, envia `{exercise_id, occurrence_date, notes?}` | 201 na primeira conclusão, 200 idempotente |
+| `GET /me/prescriptions/{prescription_id}/progress?occurrence_date=AAAA-MM-DD` | Paciente dono | 200, progresso da ocorrência |
+| `GET /patients/{patient_id}/prescriptions/{prescription_id}/progress?occurrence_date=AAAA-MM-DD` | Profissional com vínculo ativo | 200, progresso da ocorrência |
 
 Criação aceita `{title, frequency, clinical_notes?, exercises}`, com um a
 50 exercícios no formato `{name, sets, reps, notes?}`. `frequency`
 contém a agenda recomendada pelo profissional, em texto. Cada conclusão
-registra o momento UTC da requisição. As listagens aceitam `limit` e
-`cursor` e incluem exercícios, conclusões e autoria. O paciente mantém
+usa `exercise_id` e `occurrence_date` (`AAAA-MM-DD`) para identificar
+exatamente o exercício em uma ocorrência recorrente. `completed_at` é
+controlado pelo servidor em UTC e `responsible_user_id` registra quem
+executou a conclusão. Reenviar a mesma combinação não cria duplicata e
+pode retornar a conclusão existente com 200. Dias diferentes são ocorrências
+independentes. O progresso conta todos os exercícios da prescrição e
+`is_complete` é verdadeiro quando todos os exercícios obrigatórios da
+ocorrência foram concluídos.
+
+As listagens aceitam `limit` e `cursor` e incluem exercícios, conclusões e autoria. O paciente mantém
 o acesso à prescrição e aos registros após o fim do vínculo. Cada acesso
 ou mudança é auditado sem guardar o conteúdo da prescrição na auditoria.
 

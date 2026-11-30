@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models.clinical_record import ClinicalRecord
 from app.models.pain_entry import PainEntry
-from app.models.prescription import Prescription, PrescriptionCompletion
+from app.models.prescription import PrescribedExercise, Prescription, PrescriptionCompletion
 from app.schemas.history import HistoryCategory
 
 
@@ -27,8 +27,13 @@ def events(
     if category in (None, HistoryCategory.EXERCISE):
         sources.append(project(
             PrescriptionCompletion.id, PrescriptionCompletion.completed_at, HistoryCategory.EXERCISE,
-            "Exercício concluído", Prescription.title, literal(None), literal(None),
-        ).join(Prescription).where(Prescription.patient_id == patient_id))
+            "Exercício concluído",
+            PrescribedExercise.name,
+            literal(None),
+            literal(None),
+        ).join(Prescription, PrescriptionCompletion.prescription_id == Prescription.id)
+         .outerjoin(PrescribedExercise, PrescriptionCompletion.exercise_id == PrescribedExercise.id)
+         .where(Prescription.patient_id == patient_id))
     if not sources:
         return []
     history = union_all(*sources).subquery()

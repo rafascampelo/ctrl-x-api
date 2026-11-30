@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from app.schemas.auth import ErrorResponse
 from app.schemas.prescription import (
     CompletionCreate,
     CompletionResponse,
+    ExerciseProgress,
     PrescriptionCreate,
     PrescriptionPage,
     PrescriptionResponse,
@@ -50,9 +52,29 @@ def patient_list(
     return service.list_prescriptions(db, user, None, str(cursor) if cursor else None, limit)
 
 
+@router.get("/me/prescriptions/{prescription_id}/progress", response_model=ExerciseProgress)
+def patient_progress(
+    prescription_id: UUID, occurrence_date: date, response: Response, db: Database, user: PatientUser,
+):
+    response.headers["Cache-Control"] = "no-store"
+    return service.exercise_progress(db, user, None, str(prescription_id), occurrence_date)
+
+
+@router.get("/patients/{patient_id}/prescriptions/{prescription_id}/progress", response_model=ExerciseProgress)
+def professional_progress(
+    patient_id: UUID, prescription_id: UUID, occurrence_date: date,
+    response: Response, db: Database, user: ProfessionalUser,
+):
+    response.headers["Cache-Control"] = "no-store"
+    return service.exercise_progress(db, user, str(patient_id), str(prescription_id), occurrence_date)
+
+
 @router.post("/me/prescriptions/{prescription_id}/completions", response_model=CompletionResponse, status_code=201)
 def complete(
     prescription_id: UUID, data: CompletionCreate, response: Response, db: Database, user: PatientUser,
 ):
     response.headers["Cache-Control"] = "no-store"
-    return service.log_completion(db, user, str(prescription_id), data)
+    result, created = service.log_completion(db, user, str(prescription_id), data)
+    if not created:
+        response.status_code = 200
+    return result
