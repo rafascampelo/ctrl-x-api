@@ -3,10 +3,10 @@ from test_document import DOCUMENTS
 
 
 def test_registration_limit_is_shared_by_normalized_identity(client):
-    assert register(client).status_code == 201
+    assert register(client).status_code == 202
     for index in range(4):
         email = "USER@example.test" if index % 2 else " user@example.test "
-        assert register(client, email=email).status_code == 409
+        assert register(client, email=email).status_code == 202
     blocked = register(client)
     assert blocked.status_code == 429
     assert 1 <= int(blocked.headers["retry-after"]) <= 3600
@@ -14,7 +14,7 @@ def test_registration_limit_is_shared_by_normalized_identity(client):
 
 
 def test_upload_limit_counts_invalid_attempts_without_exposing_identity(client):
-    assert register(client).status_code == 201
+    assert register(client).status_code == 202
     assert login(client).status_code == 200
     for _ in range(20):
         response = client.post(DOCUMENTS, data={"title": "Synthetic"},
@@ -30,7 +30,7 @@ def test_upload_limit_counts_invalid_attempts_without_exposing_identity(client):
 
 
 def test_sensitive_api_responses_have_security_headers(client, monkeypatch):
-    assert register(client).status_code == 201
+    assert register(client).status_code == 202
     response = client.get("/api/v1/auth/me")
     assert response.status_code == 401
     assert response.headers["cache-control"] == "no-store"

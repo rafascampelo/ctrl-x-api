@@ -19,7 +19,13 @@ from app.db.session import get_db
 from app.models.auth import AuthSession
 from app.models.user import User
 from app.repositories.auth import audit, reserve_request_attempt
-from app.schemas.auth import Credentials, ErrorResponse, Registration, UserResponse
+from app.schemas.auth import (
+    Credentials,
+    ErrorResponse,
+    Registration,
+    RegistrationAcknowledgement,
+    UserResponse,
+)
 from app.services import auth
 
 router = APIRouter(prefix="/auth", tags=["auth"], responses={
@@ -46,17 +52,19 @@ def _set_session_remaining(response: Response, expires_at: datetime) -> int:
     return seconds
 
 
-@router.post("/register", response_model=UserResponse, status_code=201,
+@router.post("/register", response_model=RegistrationAcknowledgement, status_code=202,
              dependencies=[Depends(require_trusted_origin)], responses={
                  403: {"model": ErrorResponse, "description": "Missing or untrusted Origin"},
-                 409: {"model": ErrorResponse, "description": "Email already registered"},
              })
 def register(data: Registration, db: Annotated[Session, Depends(get_db)]):
     retry_after = reserve_request_attempt(db, "register", data.email, 5, 3600)
     if retry_after:
         raise HTTPException(429, "Too many registration attempts",
                             headers={"Retry-After": str(retry_after)})
-    return auth.register(db, data)
+    auth.register(db, data)
+    return RegistrationAcknowledgement(
+        detail="If the email can be registered, sign in with the submitted credentials."
+    )
 
 
 @router.post("/login", response_model=UserResponse, dependencies=[Depends(require_trusted_origin)],

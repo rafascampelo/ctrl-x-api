@@ -139,9 +139,13 @@ def test_prescriptions_respect_ownership_and_revocation(client):
     clinician, patient, link = linked_accounts(client)
     routine = create(client, patient)
     path = patient_path(patient)
+    progress_path = f"{path}/{routine['id']}/progress"
+    progress_params = {"occurrence_date": "2026-01-01"}
     completion_path = f"{ME}/{routine['id']}/completions"
+    assert client.get(progress_path, params=progress_params).status_code == 200
     outsider = account(client, "PATIENT", "outsider")
     assert client.get(ME).json()["items"] == []
+    assert client.get(f"{ME}/{routine['id']}/progress", params=progress_params).status_code == 404
     assert client.get(path).status_code == 403
     assert client.post(completion_path, json={
         "exercise_id": routine["exercises"][0]["id"],
@@ -150,6 +154,7 @@ def test_prescriptions_respect_ownership_and_revocation(client):
     assert client.post(patient_path(outsider), json=ROUTINE, headers=ORIGIN).status_code == 403
 
     successor = account(client, "PROFESSIONAL", "successor")
+    assert client.get(progress_path, params=progress_params).status_code == 404
     assert client.get(path).status_code == 404
     assert client.post(path, json=ROUTINE, headers=ORIGIN).status_code == 404
 
@@ -163,10 +168,12 @@ def test_prescriptions_respect_ownership_and_revocation(client):
     new_link = request(client, successor).json()["id"]
 
     sign_in(client, "clinician")
+    assert client.get(progress_path, params=progress_params).status_code == 404
     assert client.get(path).status_code == 404
     assert client.post(path, json=ROUTINE, headers=ORIGIN).status_code == 404
     sign_in(client, "successor")
     assert transition(client, new_link, "accept").status_code == 200
+    assert client.get(progress_path, params=progress_params).status_code == 200
     assert client.get(path).json()["items"][0]["professional_id"] == clinician["id"]
 
 

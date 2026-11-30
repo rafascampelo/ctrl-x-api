@@ -50,11 +50,15 @@ def pdf(content=None):
     return output.getvalue()
 
 
-def upload(client, content, *, title="Synthetic document", name="test.pdf", mime="application/pdf", patient_id=None):
+def upload(client, content, *, title="Synthetic document", name="test.pdf", mime="application/pdf",
+           patient_id=None, idempotency_key=None):
     fields = {"title": title}
     if patient_id is not None:
         fields["patient_id"] = patient_id
-    return client.post(DOCUMENTS, data=fields, files={"file": (name, content, mime)}, headers=ORIGIN)
+    headers = {**ORIGIN}
+    if idempotency_key is not None:
+        headers["Idempotency-Key"] = idempotency_key
+    return client.post(DOCUMENTS, data=fields, files={"file": (name, content, mime)}, headers=headers)
 
 
 def test_private_upload_download_and_review(client, storage):
@@ -101,6 +105,18 @@ def test_private_upload_download_and_review(client, storage):
         assert {event.action for event in events} == {
             "document_uploaded", "document_downloaded", "document_ocr_reviewed",
         }
+
+
+def test_document_upload_replays_with_a_new_multipart_boundary(client, storage):
+    account(client, "PATIENT", "idempotent-owner")
+    key = "upload-retry-001"
+    original = pdf(b"Synthetic idempotent upload")
+    first = upload(client, original, idempotency_key=key)
+    retry = upload(client, original, idempotency_key=key)
+
+    assert first.status_code == retry.status_code == 201
+    assert retry.json() == first.json()
+    assert len(list(storage.iterdir())) == 1
 
 
 def test_document_specific_grants_and_link_revocation(client, storage):

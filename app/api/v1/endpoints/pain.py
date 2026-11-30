@@ -5,7 +5,6 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import begin
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -37,11 +36,11 @@ def own_entries(response: Response, user: PatientUser, db: Database,
 
 @router.post("/me/pain-entries", response_model=PainResponse, status_code=201)
 def create(data: PainCreate, response: Response, user: PatientUser, db: Database,
-           idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
+           idempotency_key: Annotated[
+               str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+           ] = None):
     response.headers["Cache-Control"] = "no-store"
-    record, replay = begin(db, user.id, "pain.create", idempotency_key,
-                           data.model_dump(exclude_unset=True))
-    return replay if replay is not None else service.create_entry(db, user, data, record)
+    return service.create_entry(db, user, data, idempotency_key)
 
 
 @router.patch("/pain-entries/{entry_id}", response_model=PainResponse)

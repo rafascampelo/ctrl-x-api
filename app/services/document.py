@@ -143,15 +143,26 @@ def download(db: Session, user: User, document_id: str):
     return result
 
 
-def review(db: Session, user: User, document_id: str, data: DocumentReview):
+def review(
+    db: Session, user: User, document_id: str, data: DocumentReview,
+    idempotency_key: str | None = None,
+):
     row = authorized_document(db, user, document_id)
+    record, replay = begin(
+        db, str(user.id), f"document.review:{document_id}", idempotency_key, data,
+    )
+    if replay is not None:
+        return DocumentResponse.model_validate(replay)
     row.reviewed_text = data.extracted_text
     row.reviewed_by = user.id
     row.verified_at = datetime.now(UTC).replace(microsecond=0)
-    return save(db, user, row, "ocr_reviewed")
+    return save(db, user, row, "ocr_reviewed", record)
 
 
-def change_access(db: Session, user: User, document_id: str, professional_id: str, grant: bool):
+def change_access(
+    db: Session, user: User, document_id: str, professional_id: str, grant: bool,
+    idempotency_key: str | None = None,
+):
     patient_id = document.patient_id_for(db, document_id)
     if patient_id is None:
         raise HTTPException(404, "Document not found")
@@ -159,6 +170,12 @@ def change_access(db: Session, user: User, document_id: str, professional_id: st
     link = care.active_link(db, patient_id, professional_id)
     if link is None:
         raise HTTPException(404, "Active professional link not found")
+    record, replay = begin(
+        db, str(user.id), f"document.access:{document_id}:{professional_id}:{grant}",
+        idempotency_key, {"grant": grant},
+    )
+    if replay is not None:
+        return replay
     existing = document.grant(db, document_id, link.id)
     if grant and existing is None:
         db.add(DocumentGrant(document_id=document_id, link_id=link.id))
@@ -166,4 +183,5 @@ def change_access(db: Session, user: User, document_id: str, professional_id: st
         db.delete(existing)
     action = "document_access_granted" if grant else "document_access_revoked"
     care.audit(db, user, action, document_id, patient_id)
+    finish(record, {"status": "no_content"})
     db.commit()

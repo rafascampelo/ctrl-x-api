@@ -73,6 +73,17 @@ jobs:
         run: python -m ruff check .
       - name: Validate isolated database target
         run: python -m scripts.ci_database
+      - name: Validate Alembic migration graph
+        run: |
+          python - <<'PY'
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+
+          heads = ScriptDirectory.from_config(Config("alembic.ini")).get_heads()
+          if len(heads) != 1:
+              raise SystemExit(f"Expected one Alembic head; found {len(heads)}: {heads}")
+          print(f"Alembic graph has one head: {heads[0]}")
+          PY
       - name: Validate Alembic upgrade, drift and downgrade
         run: |
           python -m alembic upgrade head
@@ -84,7 +95,27 @@ jobs:
           python -m alembic upgrade head
           python -m alembic check
       - name: Pytest with real MySQL
+        id: pytest
         run: python -m pytest --junitxml=reports/pytest.xml
+      - name: Reject skipped tests
+        if: steps.pytest.outcome == 'success'
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("reports/pytest.xml").getroot()
+          skipped = [
+              case.get("classname", "") + "::" + case.get("name", "")
+              for case in root.iter("testcase")
+              if case.find("skipped") is not None
+          ]
+          if skipped:
+              raise SystemExit(
+                  f"CI must run every test; {len(skipped)} test(s) were skipped:\n"
+                  + "\n".join(skipped)
+              )
+          print("Pytest completed with no skipped tests.")
+          PY
       - name: Build Docker with Tesseract
         run: docker build --progress=plain --tag ctrlx-backend:${{ github.sha }} .
       - name: Verify OCR languages and container health

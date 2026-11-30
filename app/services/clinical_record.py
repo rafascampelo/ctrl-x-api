@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import finish
+from app.core.idempotency import begin, finish
 from app.models.clinical_record import ClinicalRecord, ClinicalRecordAmendment
 from app.models.user import Role, User
 from app.repositories import care, clinical_record
@@ -21,9 +21,16 @@ def now():
     return datetime.now(UTC).replace(microsecond=0)
 
 
-def create(db: Session, user: User, data: RecordCreate, idempotency=None):
+def create(
+    db: Session, user: User, data: RecordCreate, idempotency_key: str | None = None,
+):
     patient_id = str(data.patient_id)
     authorize_patient(db, user, patient_id)
+    idempotency, replay = begin(
+        db, str(user.id), "clinical.create", idempotency_key, data,
+    )
+    if replay is not None:
+        return RecordResponse.model_validate(replay)
     timestamp = now()
     record = ClinicalRecord(
         patient_id=patient_id, professional_id=own_profile(db, user).id,
@@ -75,8 +82,18 @@ def read(db: Session, user: User, record_id: str):
     return save_record(db, user, authorized_record(db, user, record_id), "viewed")
 
 
-def edit(db: Session, user: User, record_id: str, data: RecordUpdate | None):
+def edit(
+    db: Session, user: User, record_id: str, data: RecordUpdate | None,
+    idempotency_key: str | None = None,
+):
     record = authorized_record(db, user, record_id, author_only=True)
+    operation = "finalize" if data is None else "edit"
+    idempotency, replay = begin(
+        db, str(user.id), f"clinical.{operation}:{record_id}", idempotency_key,
+        {"finalize": True} if data is None else data,
+    )
+    if replay is not None:
+        return RecordResponse.model_validate(replay)
     if record.status != "draft":
         raise HTTPException(409, "Clinical record is finalized")
     timestamp = now()
@@ -89,14 +106,19 @@ def edit(db: Session, user: User, record_id: str, data: RecordUpdate | None):
             setattr(record, name, value)
         action = "updated"
     record.updated_at = timestamp
-    return save_record(db, user, record, action)
+    return save_record(db, user, record, action, idempotency)
 
 
 def append_amendment(db: Session, user: User, record_id: str, data: AmendmentCreate,
-                     idempotency=None):
+                     idempotency_key: str | None = None):
     record = authorized_record(db, user, record_id)
     if record.status != "finalized":
         raise HTTPException(409, "Clinical record must be finalized")
+    idempotency, replay = begin(
+        db, str(user.id), f"clinical.amend:{record_id}", idempotency_key, data,
+    )
+    if replay is not None:
+        return AmendmentResponse.model_validate(replay)
     amendment = ClinicalRecordAmendment(
         record_id=record.id, author_id=own_profile(db, user).id, created_at=now(),
         **data.model_dump(),

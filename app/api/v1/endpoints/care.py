@@ -4,7 +4,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import begin
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -49,28 +48,48 @@ def links(response: Response, user: Authenticated, db: Database,
 
 
 @router.post("/me/professional-links", response_model=LinkResponse, status_code=201)
-def request_link(data: LinkRequest, response: Response, user: PatientUser, db: Database,
-                 idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
+def request_link(
+    data: LinkRequest, response: Response, user: PatientUser, db: Database,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
     response.headers["Cache-Control"] = "no-store"
-    record, replay = begin(db, user.id, "link.request", idempotency_key, data)
-    return replay if replay is not None else service.request_link(db, user, str(data.professional_id), record)
+    return service.request_link(db, user, str(data.professional_id), idempotency_key)
 
 
 @router.post("/me/professional-links/{link_id}/accept", response_model=LinkResponse)
-def accept_link(link_id: UUID, response: Response, user: ProfessionalUser, db: Database):
+def accept_link(
+    link_id: UUID, response: Response, user: ProfessionalUser, db: Database,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
     response.headers["Cache-Control"] = "no-store"
-    return service.transition_link(db, user, str(link_id), accept=True)
+    return service.transition_link(db, user, str(link_id), accept=True, idempotency_key=idempotency_key)
 
 
 @router.post("/me/professional-links/{link_id}/revoke", status_code=204)
-def revoke_link(link_id: UUID, user: Authenticated, db: Database):
-    service.transition_link(db, user, str(link_id), accept=False)
+def revoke_link(
+    link_id: UUID, user: Authenticated, db: Database,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
+    service.transition_link(db, user, str(link_id), accept=False, idempotency_key=idempotency_key)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/me/professional-links/{link_id}/reject", status_code=204)
-def reject_link(link_id: UUID, user: ProfessionalUser, db: Database):
-    service.transition_link(db, user, str(link_id), accept=False, reject=True)
+def reject_link(
+    link_id: UUID, user: ProfessionalUser, db: Database,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
+    service.transition_link(
+        db, user, str(link_id), accept=False, reject=True, idempotency_key=idempotency_key,
+    )
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 

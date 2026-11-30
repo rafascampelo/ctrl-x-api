@@ -62,7 +62,12 @@ def test_draft_finalization_amendments_and_timeline(client):
     assert revised.status_code == 200
     assert revised.json()["pain_intensity"] is None
     assert revised.json()["chief_complaint"] == FIELDS["chief_complaint"]
-    finalized = client.post(f"{path}/finalize", headers=ORIGIN).json()
+    finalize_headers = {**ORIGIN, "Idempotency-Key": "record-finalize-001"}
+    finalized_response = client.post(f"{path}/finalize", headers=finalize_headers)
+    replayed_finalize = client.post(f"{path}/finalize", headers=finalize_headers)
+    assert finalized_response.status_code == replayed_finalize.status_code == 200
+    assert replayed_finalize.json() == finalized_response.json()
+    finalized = finalized_response.json()
     assert finalized["status"] == "finalized"
     assert finalized["finalized_at"].endswith("Z")
     assert client.patch(path, json={"notes": "Attempted overwrite"}, headers=ORIGIN).status_code == 409

@@ -8,6 +8,7 @@ from test_care import account, request, sign_in, transition
 
 from app.db.session import get_db
 from app.main import app
+from app.models.idempotency import IdempotencyRecord
 from app.models.pain_entry import PainEntry
 from app.models.professional_link import CareAuditEvent
 from app.models.user import User
@@ -67,6 +68,51 @@ def test_patient_diary_persistence_updates_deletion_and_audit(client):
         assert all(event.actor_id == patient['user_id'] for event in events)
         assert all(event.patient_id == patient['id'] for event in events)
         assert all(PAYLOAD['description'] not in str(event.__dict__) for event in events)
+
+
+def test_diary_create_replays_encrypted_response_for_same_key(client):
+    patient = account(client, 'PATIENT', 'idempotent-patient')
+    headers = {**ORIGIN, 'Idempotency-Key': 'pain-create-001'}
+    first = client.post('/api/v1/me/pain-entries', headers=headers, json=PAYLOAD)
+    retry = client.post('/api/v1/me/pain-entries', headers=headers, json=PAYLOAD)
+
+    assert first.status_code == retry.status_code == 201
+    assert retry.json() == first.json()
+    assert retry.headers["cache-control"] == "no-store"
+    assert first.json()['patient_id'] == patient['id']
+    with next(app.dependency_overrides[get_db]()) as db:
+        assert len(list(db.scalars(select(PainEntry)))) == 1
+        record = db.scalar(select(IdempotencyRecord))
+        assert record is not None
+        assert record.response_ciphertext is not None
+        assert PAYLOAD['description'] not in record.response_ciphertext
+
+
+def test_diary_idempotency_rejects_reuse_with_different_request(client):
+    account(client, 'PATIENT', 'idempotent-conflict')
+    headers = {**ORIGIN, 'Idempotency-Key': 'pain-create-002'}
+    first = client.post('/api/v1/me/pain-entries', headers=headers, json=PAYLOAD)
+    conflict = client.post('/api/v1/me/pain-entries', headers=headers,
+                           json={**PAYLOAD, 'intensity': 6})
+
+    assert first.status_code == 201
+    assert conflict.status_code == 409
+    with next(app.dependency_overrides[get_db]()) as db:
+        assert len(list(db.scalars(select(PainEntry)))) == 1
+
+
+def test_diary_idempotency_is_scoped_to_authenticated_patient(client):
+    first_patient = account(client, 'PATIENT', 'idempotency-first')
+    headers = {**ORIGIN, 'Idempotency-Key': 'pain-create-shared'}
+    first = client.post('/api/v1/me/pain-entries', headers=headers, json=PAYLOAD)
+
+    second_patient = account(client, 'PATIENT', 'idempotency-second')
+    second = client.post('/api/v1/me/pain-entries', headers=headers, json=PAYLOAD)
+
+    assert first.status_code == second.status_code == 201
+    assert first.json()['id'] != second.json()['id']
+    assert first.json()['patient_id'] == first_patient['id']
+    assert second.json()['patient_id'] == second_patient['id']
 
 
 def test_patient_isolation_and_professional_read_only_revocation(client):
@@ -272,7 +318,7 @@ def test_origin_and_default_timestamp(client):
         assert client.request(method, '/api/v1' + path, json=payload).status_code == 403
     assert client.options('/api/v1/pain-entries/' + entry['id'], headers={
         **ORIGIN, 'Access-Control-Request-Method': 'DELETE',
-        'Access-Control-Request-Headers': 'content-type',
+        'Access-Control-Request-Headers': 'content-type,idempotency-key',
     }).status_code == 200
 
 

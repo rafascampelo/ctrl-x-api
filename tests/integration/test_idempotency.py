@@ -13,6 +13,8 @@ from test_pain import PAYLOAD
 from test_prescription import ROUTINE, patient_path
 
 from app.core.idempotency import begin, finish
+from app.db.session import get_db
+from app.main import app
 from app.models.idempotency import IdempotencyRecord
 
 
@@ -57,13 +59,28 @@ def test_pain_retry_with_server_timestamp(client):
 
 def test_idempotency_header_is_in_openapi_and_cors(client):
     operation = client.get("/openapi.json").json()["paths"]["/api/v1/me/pain-entries"]["post"]
-    assert any(item["name"].lower() == "idempotency-key" for item in operation["parameters"])
+    header = next(item for item in operation["parameters"]
+                  if item["name"].lower() == "idempotency-key")
+    string_schema = next(
+        option for option in header["schema"]["anyOf"] if option.get("type") == "string"
+    )
+    assert string_schema["minLength"] == 8
+    assert string_schema["maxLength"] == 128
     preflight = client.options("/api/v1/me/pain-entries", headers={
         **ORIGIN, "Access-Control-Request-Method": "POST",
         "Access-Control-Request-Headers": "content-type,idempotency-key",
     })
     assert preflight.status_code == 200
     assert "idempotency-key" in preflight.headers["access-control-allow-headers"].lower()
+
+
+@pytest.mark.parametrize("key", ["short", "x" * 129, "invalid key"])
+def test_invalid_idempotency_keys_are_rejected(client, key):
+    account(client, "PATIENT", "invalid-key")
+    response = client.post(
+        "/api/v1/me/pain-entries", json=PAYLOAD, headers=headers(key),
+    )
+    assert response.status_code == 422
 
 
 def test_clinical_prescription_completion_and_document_retries(client, private_storage):
@@ -81,9 +98,13 @@ def test_clinical_prescription_completion_and_document_retries(client, private_s
     sign_in(client, "patient")
     path = f"/api/v1/me/prescriptions/{routine.json()['id']}/completions"
     key = str(uuid4())
-    completion = client.post(path, json={}, headers=headers(key))
+    completion_payload = {
+        "exercise_id": routine.json()["exercises"][0]["id"],
+        "occurrence_date": "2026-01-01",
+    }
+    completion = client.post(path, json=completion_payload, headers=headers(key))
     assert completion.status_code == 201
-    assert client.post(path, json={}, headers=headers(key)).json() == completion.json()
+    assert client.post(path, json=completion_payload, headers=headers(key)).json() == completion.json()
     content = pdf(b"Synthetic")
     key = str(uuid4())
     def upload():
@@ -94,6 +115,28 @@ def test_clinical_prescription_completion_and_document_retries(client, private_s
     assert document.status_code == 201
     assert upload().json() == document.json()
     assert len(list(private_storage.iterdir())) == 1
+
+
+def test_document_access_replay_rechecks_active_link(client, private_storage):
+    clinician, _patient, link = linked_accounts(client)
+    sign_in(client, "patient")
+    uploaded = client.post(
+        DOCUMENTS,
+        data={"title": "Synthetic document"},
+        files={"file": ("test.pdf", pdf(b"Synthetic access"), "application/pdf")},
+        headers=ORIGIN,
+    )
+    assert uploaded.status_code == 201
+
+    access_path = f"{DOCUMENTS}/{uploaded.json()['id']}/access/{clinician['id']}"
+    request_headers = headers(str(uuid4()))
+    assert client.post(access_path, headers=request_headers).status_code == 204
+    assert client.post(access_path, headers=request_headers).status_code == 204
+    assert transition(client, link, "revoke").status_code == 204
+    assert client.post(access_path, headers=request_headers).status_code == 404
+
+    with next(app.dependency_overrides[get_db]()) as db:
+        assert len(db.scalars(select(IdempotencyRecord)).all()) == 1
 
 
 def test_mysql_concurrent_reservations_create_once(client):
