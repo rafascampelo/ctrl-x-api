@@ -52,7 +52,8 @@ def links(response: Response, user: Authenticated, db: Database,
              dependencies=[Depends(idempotency_guard)])
 def request_link(data: LinkRequest, response: Response, user: PatientUser, db: Database):
     response.headers["Cache-Control"] = "no-store"
-    return service.request_link(db, user, str(data.professional_id))
+    record, replay = begin(db, user.id, "link.request", idempotency_key, data)
+    return replay if replay is not None else service.request_link(db, user, str(data.professional_id), record)
 
 
 @router.post("/me/professional-links/{link_id}/accept", response_model=LinkResponse,

@@ -18,6 +18,7 @@ from app.schemas.clinical_record import (
     RecordUpdate,
 )
 from app.services import clinical_record as service
+from app.services.care import authorize_patient
 
 router = IdempotencyRouter(
     prefix="/clinical-records", tags=["clinical records"],
@@ -32,7 +33,9 @@ ProfessionalUser = Annotated[User, Depends(require_role(Role.PROFESSIONAL))]
              dependencies=[Depends(idempotency_guard)])
 def create(data: RecordCreate, response: Response, db: Database, user: ProfessionalUser):
     response.headers["Cache-Control"] = "no-store"
-    return service.create(db, user, data)
+    authorize_patient(db, user, str(data.patient_id))
+    record, replay = begin(db, user.id, "clinical.create", idempotency_key, data)
+    return replay if replay is not None else service.create(db, user, data, record)
 
 
 @router.get("", response_model=RecordPage)
@@ -65,8 +68,10 @@ def finalize(record_id: UUID, response: Response, db: Database, user: Profession
     return service.edit(db, user, str(record_id), None)
 
 
-@router.post("/{record_id}/amendments", response_model=AmendmentResponse, status_code=201,
-             dependencies=[Depends(idempotency_guard)])
-def amend(record_id: UUID, data: AmendmentCreate, response: Response, db: Database, user: ProfessionalUser):
+@router.post("/{record_id}/amendments", response_model=AmendmentResponse, status_code=201)
+def amend(record_id: UUID, data: AmendmentCreate, response: Response, db: Database, user: ProfessionalUser,
+          idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
     response.headers["Cache-Control"] = "no-store"
-    return service.append_amendment(db, user, str(record_id), data)
+    service.authorized_record(db, user, str(record_id))
+    record, replay = begin(db, user.id, f"clinical.amend:{record_id}", idempotency_key, data)
+    return replay if replay is not None else service.append_amendment(db, user, str(record_id), data, record)

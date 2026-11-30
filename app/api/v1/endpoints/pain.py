@@ -1,11 +1,11 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
-from app.api.v1.idempotency import IdempotencyRouter, idempotency_guard
+from app.core.idempotency import begin
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -13,8 +13,8 @@ from app.schemas.auth import ErrorResponse
 from app.schemas.pain import PainCreate, PainPage, PainResponse, PainUpdate
 from app.services import pain as service
 
-router = IdempotencyRouter(tags=["pain diary"], responses={
-    code: {"model": ErrorResponse} for code in (401, 403, 404, 422)
+router = APIRouter(tags=["pain diary"], responses={
+    code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422)
 })
 Database = Annotated[Session, Depends(get_db)]
 Authenticated = Annotated[User, Depends(current_user)]
@@ -35,11 +35,13 @@ def own_entries(response: Response, user: PatientUser, db: Database,
                                     region, min_intensity, max_intensity, order)
 
 
-@router.post("/me/pain-entries", response_model=PainResponse, status_code=201,
-             dependencies=[Depends(idempotency_guard)])
-def create(data: PainCreate, response: Response, user: PatientUser, db: Database):
+@router.post("/me/pain-entries", response_model=PainResponse, status_code=201)
+def create(data: PainCreate, response: Response, user: PatientUser, db: Database,
+           idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
     response.headers["Cache-Control"] = "no-store"
-    return service.create_entry(db, user, data)
+    record, replay = begin(db, user.id, "pain.create", idempotency_key,
+                           data.model_dump(exclude_unset=True))
+    return replay if replay is not None else service.create_entry(db, user, data, record)
 
 
 @router.patch("/pain-entries/{entry_id}", response_model=PainResponse)
