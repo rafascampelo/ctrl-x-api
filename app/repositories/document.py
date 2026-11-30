@@ -16,6 +16,15 @@ def grant(db: Session, document_id: str, link_id: str):
     return db.get(DocumentGrant, (document_id, link_id), with_for_update=True)
 
 
+def granted_document_ids(db: Session, link_id: str, document_ids: list[str]):
+    if not document_ids:
+        return set()
+    return set(db.scalars(select(DocumentGrant.document_id).where(
+        DocumentGrant.link_id == link_id,
+        DocumentGrant.document_id.in_(document_ids),
+    )))
+
+
 def documents(db: Session, patient_id: str, link_id: str | None, cursor: str | None, limit: int):
     query = select(PrivateDocument).where(PrivateDocument.patient_id == patient_id)
     if link_id is not None:

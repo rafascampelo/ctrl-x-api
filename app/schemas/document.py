@@ -40,6 +40,7 @@ class DocumentResponse(BaseModel):
     ocr_error: str | None
     extracted_text: str | None
     is_verified: bool
+    professional_access_granted: bool = False
     verified_at: datetime | None
     created_at: datetime
 

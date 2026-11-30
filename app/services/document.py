@@ -115,17 +115,47 @@ def upload(db: Session, user: User, fields: UploadFields, data: bytes,
 
 
 def save(db: Session, user: User, row: PrivateDocument, action: str, idempotency=None):
-    result = DocumentResponse.model_validate(row)
+    result = document_response(db, user, row)
     care.audit(db, user, f"document_{action}", row.id, row.patient_id)
     finish(idempotency, result)
     db.commit()
     return result
 
 
+def document_response(db: Session, user: User, row: PrivateDocument):
+    if user.role == Role.PATIENT:
+        link = care.patient_active_link(db, row.patient_id)
+        link_id = link.id if link is not None else None
+    else:
+        _, link_id = scope(db, user, row.patient_id)
+    access_granted = (
+        link_id is not None and document.grant(db, row.id, link_id) is not None
+    )
+    return DocumentResponse.model_validate(row).model_copy(
+        update={"professional_access_granted": access_granted},
+    )
+
+
 def list_documents(db: Session, user: User, patient_id: str | None, cursor: str | None, limit: int):
     patient_id, link_id = scope(db, user, patient_id)
     rows = document.documents(db, patient_id, link_id, cursor, limit)
-    items = [DocumentResponse.model_validate(row) for row in rows[:limit]]
+    page_rows = rows[:limit]
+    access_link_id = link_id
+    if user.role == Role.PATIENT:
+        active_link = care.patient_active_link(db, patient_id)
+        access_link_id = active_link.id if active_link is not None else None
+    granted_ids = (
+        document.granted_document_ids(
+            db, access_link_id, [row.id for row in page_rows],
+        )
+        if access_link_id is not None else set()
+    )
+    items = [
+        DocumentResponse.model_validate(row).model_copy(
+            update={"professional_access_granted": row.id in granted_ids},
+        )
+        for row in page_rows
+    ]
     care.audit(db, user, "documents_viewed", patient_id, patient_id)
     db.commit()
     return {"items": items, "next_cursor": rows[limit - 1].id if len(rows) > limit else None}
