@@ -2,9 +2,10 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import Depends, Query, Response
 from sqlalchemy.orm import Session
 
+from app.api.v1.idempotency import IdempotencyRouter, idempotency_guard
 from app.core.security import require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -19,7 +20,7 @@ from app.schemas.prescription import (
 )
 from app.services import prescription as service
 
-router = APIRouter(
+router = IdempotencyRouter(
     tags=["exercise prescriptions"],
     responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 422)},
 )
@@ -29,7 +30,10 @@ ProfessionalUser = Annotated[User, Depends(require_role(Role.PROFESSIONAL))]
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 
 
-@router.post("/patients/{patient_id}/prescriptions", response_model=PrescriptionResponse, status_code=201)
+@router.post(
+    "/patients/{patient_id}/prescriptions", response_model=PrescriptionResponse, status_code=201,
+    dependencies=[Depends(idempotency_guard)],
+)
 def create(patient_id: UUID, data: PrescriptionCreate, response: Response, db: Database, user: ProfessionalUser):
     response.headers["Cache-Control"] = "no-store"
     return service.create(db, user, str(patient_id), data)
@@ -69,7 +73,10 @@ def professional_progress(
     return service.exercise_progress(db, user, str(patient_id), str(prescription_id), occurrence_date)
 
 
-@router.post("/me/prescriptions/{prescription_id}/completions", response_model=CompletionResponse, status_code=201)
+@router.post(
+    "/me/prescriptions/{prescription_id}/completions", response_model=CompletionResponse, status_code=201,
+    dependencies=[Depends(idempotency_guard)],
+)
 def complete(
     prescription_id: UUID, data: CompletionCreate, response: Response, db: Database, user: PatientUser,
 ):

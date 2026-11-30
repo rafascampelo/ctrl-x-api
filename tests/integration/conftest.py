@@ -14,6 +14,7 @@ from app.models.auth import AuthEvent, AuthSession, LoginLimit, UsedRefreshToken
 from app.models.clinical_record import ClinicalRecord, ClinicalRecordAmendment
 from app.models.crefito_review import CrefitoReview
 from app.models.document import DocumentGrant, PrivateDocument
+from app.models.idempotency import IdempotencyRecord
 from app.models.pain_entry import PainEntry
 from app.models.prescription import PrescribedExercise, Prescription, PrescriptionCompletion
 from app.models.professional_link import CareAuditEvent, ProfessionalLink
@@ -53,7 +54,8 @@ def client(monkeypatch):
         yield test_client
     app.dependency_overrides.clear()
     with Session(engine) as db:
-        for model in (DocumentGrant, PrivateDocument, PrescriptionCompletion, PrescribedExercise, Prescription,
+        for model in (IdempotencyRecord, DocumentGrant, PrivateDocument, PrescriptionCompletion,
+                      PrescribedExercise, Prescription,
                       ClinicalRecordAmendment, ClinicalRecord, CareAuditEvent, PainEntry,
                       ProfessionalLink, AuthEvent, UsedRefreshToken, AuthSession, LoginLimit,
                       Patient, CrefitoReview, Professional, User):

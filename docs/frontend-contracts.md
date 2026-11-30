@@ -4,6 +4,25 @@ Todas as rotas abaixo usam `/api/v1`. JSON, UUIDs e datas ISO 8601 em UTC.
 Enviar `credentials: "include"` em fetch e o Origin permitido nas mutações.
 As respostas autenticadas possuem `Cache-Control: no-store`.
 
+## Idempotência em POSTs de recursos
+
+POSTs de recursos e transições aceitam o cabeçalho opcional
+`Idempotency-Key` (1–255 caracteres ASCII visíveis). Login, cadastro, refresh e
+logout são operações de autenticação e não usam esse mecanismo. O frontend
+gera uma chave segura para cada POST e reutiliza a mesma chave ao repetir a
+mesma requisição após falha transitória.
+
+A chave é vinculada à conta autenticada, rota e conteúdo enviado. Repetir a
+mesma chave com o mesmo pedido reproduz status e resposta por 24 horas;
+reutilizá-la com conteúdo diferente retorna 409. Uma requisição concorrente
+ainda em processamento retorna 409 e `Retry-After`. Envios multipart são
+comparados pelos campos e pelo conteúdo do arquivo, sem depender do boundary.
+Clientes que não enviam a chave mantêm o comportamento atual.
+
+O banco armazena somente hashes da chave e do pedido; respostas armazenadas,
+que podem conter dados clínicos, são criptografadas. Nenhum conteúdo clínico é
+escrito em logs pelo mecanismo.
+
 ## Autenticação
 
 **Contrato vigente de renovação:** [BE-03](session-management.md).

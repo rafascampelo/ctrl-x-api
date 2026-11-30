@@ -1,9 +1,10 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import Depends, Query, Response
 from sqlalchemy.orm import Session
 
+from app.api.v1.idempotency import IdempotencyRouter, idempotency_guard
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -19,7 +20,7 @@ from app.schemas.care import (
 )
 from app.services import care as service
 
-router = APIRouter(tags=["care"], responses={
+router = IdempotencyRouter(tags=["care"], responses={
     code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422)
 })
 Database = Annotated[Session, Depends(get_db)]
@@ -47,25 +48,29 @@ def links(response: Response, user: Authenticated, db: Database,
     return service.list_links(db, user, str(cursor) if cursor else None, limit)
 
 
-@router.post("/me/professional-links", response_model=LinkResponse, status_code=201)
+@router.post("/me/professional-links", response_model=LinkResponse, status_code=201,
+             dependencies=[Depends(idempotency_guard)])
 def request_link(data: LinkRequest, response: Response, user: PatientUser, db: Database):
     response.headers["Cache-Control"] = "no-store"
     return service.request_link(db, user, str(data.professional_id))
 
 
-@router.post("/me/professional-links/{link_id}/accept", response_model=LinkResponse)
+@router.post("/me/professional-links/{link_id}/accept", response_model=LinkResponse,
+             dependencies=[Depends(idempotency_guard)])
 def accept_link(link_id: UUID, response: Response, user: ProfessionalUser, db: Database):
     response.headers["Cache-Control"] = "no-store"
     return service.transition_link(db, user, str(link_id), accept=True)
 
 
-@router.post("/me/professional-links/{link_id}/revoke", status_code=204)
+@router.post("/me/professional-links/{link_id}/revoke", status_code=204,
+             dependencies=[Depends(idempotency_guard)])
 def revoke_link(link_id: UUID, user: Authenticated, db: Database):
     service.transition_link(db, user, str(link_id), accept=False)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
-@router.post("/me/professional-links/{link_id}/reject", status_code=204)
+@router.post("/me/professional-links/{link_id}/reject", status_code=204,
+             dependencies=[Depends(idempotency_guard)])
 def reject_link(link_id: UUID, user: ProfessionalUser, db: Database):
     service.transition_link(db, user, str(link_id), accept=False, reject=True)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})

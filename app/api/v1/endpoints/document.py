@@ -2,7 +2,7 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import Depends, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from python_multipart.exceptions import MultipartParseError
 from sqlalchemy.orm import Session
@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from app.api.v1.idempotency import IdempotencyRouter, idempotency_guard
 from app.core.document_config import MAX_MULTIPART_BYTES, MAX_UPLOAD_BYTES
 from app.core.security import current_user, require_role
 from app.db.session import get_db
@@ -19,7 +20,7 @@ from app.schemas.auth import ErrorResponse
 from app.schemas.document import DocumentPage, DocumentResponse, DocumentReview, UploadFields
 from app.services import document as service
 
-router = APIRouter(
+router = IdempotencyRouter(
     prefix="/documents", tags=["private documents"],
     responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 413, 415, 422, 503)},
 )
@@ -85,7 +86,7 @@ def list_documents(
             },
         }}},
     },
-})
+}, dependencies=[Depends(idempotency_guard)])
 async def upload(request: Request, response: Response, db: Database, user: Authenticated):
     response.headers.update(NO_STORE)
     retry_after = reserve_request_attempt(db, "upload", user.id, 20, 3600)
@@ -106,13 +107,15 @@ def download(document_id: UUID, db: Database, user: Authenticated):
     })
 
 
-@router.post("/{document_id}/verify", response_model=DocumentResponse)
+@router.post("/{document_id}/verify", response_model=DocumentResponse,
+             dependencies=[Depends(idempotency_guard)])
 def review(document_id: UUID, data: DocumentReview, response: Response, db: Database, user: Authenticated):
     response.headers.update(NO_STORE)
     return service.review(db, user, str(document_id), data)
 
 
-@router.post("/{document_id}/access/{professional_id}", status_code=204)
+@router.post("/{document_id}/access/{professional_id}", status_code=204,
+             dependencies=[Depends(idempotency_guard)])
 def grant(document_id: UUID, professional_id: UUID, db: Database, user: PatientUser):
     service.change_access(db, user, str(document_id), str(professional_id), True)
     return Response(status_code=204, headers=NO_STORE)
