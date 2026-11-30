@@ -13,7 +13,6 @@ from app.api.v1.endpoints.document import router as document_router
 from app.api.v1.endpoints.history import router as history_router
 from app.api.v1.endpoints.pain import router as pain_router
 from app.api.v1.endpoints.prescription import router as prescription_router
-from app.api.v1.idempotency import IdempotencyReplay
 from app.core.config import CorsSettings
 from app.core.security import SESSION_REMAINING_HEADER
 from app.db.session import database_ready, get_engine
@@ -59,15 +58,6 @@ async def security_headers(request: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": "Invalid request payload"})
-
-
-@app.exception_handler(IdempotencyReplay)
-async def idempotency_replay(request: Request, exc: IdempotencyReplay):
-    return Response(
-        content=exc.body,
-        status_code=exc.status_code,
-        headers={**exc.headers, "Cache-Control": "no-store"},
-    )
 
 
 @app.get("/health")

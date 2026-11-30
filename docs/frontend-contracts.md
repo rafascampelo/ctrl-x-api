@@ -7,16 +7,17 @@ As respostas autenticadas possuem `Cache-Control: no-store`.
 ## Idempotência em POSTs de recursos
 
 POSTs de recursos e transições aceitam o cabeçalho opcional
-`Idempotency-Key` (1–255 caracteres ASCII visíveis). Login, cadastro, refresh e
+`Idempotency-Key` (8–128 caracteres ASCII alfanuméricos, `_` ou `-`). Login, cadastro, refresh e
 logout são operações de autenticação e não usam esse mecanismo. O frontend
 gera uma chave segura para cada POST e reutiliza a mesma chave ao repetir a
 mesma requisição após falha transitória.
 
-A chave é vinculada à conta autenticada, rota e conteúdo enviado. Repetir a
-mesma chave com o mesmo pedido reproduz status e resposta por 24 horas;
-reutilizá-la com conteúdo diferente retorna 409. Uma requisição concorrente
-ainda em processamento retorna 409 e `Retry-After`. Envios multipart são
-comparados pelos campos e pelo conteúdo do arquivo, sem depender do boundary.
+A chave é vinculada à conta autenticada, operação e conteúdo enviado. A
+autorização é verificada antes de reproduzir a resposta; vínculos revogados não
+restauram acesso por retry. Repetir a mesma chave com o mesmo pedido reproduz
+status e resposta por 24 horas; reutilizá-la com conteúdo diferente retorna 409.
+Requests concorrentes são serializados pela reserva transacional. Envios
+multipart são comparados pelos campos e pelo conteúdo do arquivo, sem depender do boundary.
 Clientes que não enviam a chave mantêm o comportamento atual.
 
 O banco armazena somente hashes da chave e do pedido; respostas armazenadas,

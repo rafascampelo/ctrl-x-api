@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import finish
+from app.core.idempotency import begin, finish
 from app.models.professional_link import LinkStatus, ProfessionalLink
 from app.models.user import Role, User
 from app.repositories import care
@@ -111,12 +111,19 @@ def authorize_patient(db: Session, user: User, patient_id: str):
     return patient
 
 
-def request_link(db: Session, user: User, professional_id: str, idempotency=None):
+def request_link(
+    db: Session, user: User, professional_id: str, idempotency_key: str | None = None,
+):
     if user.role != Role.PATIENT:
         raise HTTPException(403, "Forbidden")
     patient = own_profile(db, user)
     # Serialize requests and transitions for the same patient.
     care.lock_patient(db, patient.id)
+    idempotency, replay = begin(
+        db, str(user.id), "link.request", idempotency_key, {"professional_id": professional_id},
+    )
+    if replay is not None:
+        return replay
     if care.patient_active_link(db, patient.id):
         raise HTTPException(409, "End the active link before requesting another professional")
     professional = care.professional(db, professional_id)
@@ -134,7 +141,10 @@ def request_link(db: Session, user: User, professional_id: str, idempotency=None
     return link
 
 
-def transition_link(db: Session, user: User, link_id: str, accept: bool, reject: bool = False):
+def transition_link(
+    db: Session, user: User, link_id: str, accept: bool, reject: bool = False,
+    idempotency_key: str | None = None,
+):
     if (accept or reject) and user.role != Role.PROFESSIONAL:
         raise HTTPException(403, "Forbidden")
     identity = own_profile(db, user)
@@ -143,6 +153,13 @@ def transition_link(db: Session, user: User, link_id: str, accept: bool, reject:
         raise HTTPException(404, "Link not found")
     care.lock_patient(db, link.patient_id)
     care.lock_link(db, link)
+    operation = "accept" if accept else "reject" if reject else "revoke"
+    idempotency, replay = begin(
+        db, str(user.id), f"link.{operation}:{link_id}", idempotency_key,
+        {"accept": accept, "reject": reject},
+    )
+    if replay is not None:
+        return replay
     now = datetime.now(UTC)
     if accept:
         if link.status != LinkStatus.PENDING:
@@ -161,6 +178,9 @@ def transition_link(db: Session, user: User, link_id: str, accept: bool, reject:
         if reject and link.status != LinkStatus.PENDING:
             raise HTTPException(409, "Link is not pending")
         if link.status in {LinkStatus.REVOKED, LinkStatus.REJECTED, LinkStatus.CANCELLED}:
+            finish(idempotency, {"status": "no_content"})
+            if idempotency is not None:
+                db.commit()
             return
         if link.status == LinkStatus.PENDING:
             refused = user.role == Role.PROFESSIONAL
@@ -172,6 +192,8 @@ def transition_link(db: Session, user: User, link_id: str, accept: bool, reject:
             action = "link_revoked"
         link.closed_at = now
     care.audit(db, user, action, link.id, link.patient_id)
+    result = LinkResponse.model_validate(link) if accept else {"status": "no_content"}
+    finish(idempotency, result)
     try:
         db.commit()
     except IntegrityError:

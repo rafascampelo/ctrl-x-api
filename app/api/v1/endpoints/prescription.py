@@ -5,7 +5,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import begin
 from app.core.security import require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -19,9 +18,8 @@ from app.schemas.prescription import (
     PrescriptionResponse,
 )
 from app.services import prescription as service
-from app.services.care import authorize_patient
 
-router = IdempotencyRouter(
+router = APIRouter(
     tags=["exercise prescriptions"],
     responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422)},
 )
@@ -33,11 +31,11 @@ PageLimit = Annotated[int, Query(ge=1, le=100)]
 
 @router.post("/patients/{patient_id}/prescriptions", response_model=PrescriptionResponse, status_code=201)
 def create(patient_id: UUID, data: PrescriptionCreate, response: Response, db: Database, user: ProfessionalUser,
-           idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
+           idempotency_key: Annotated[
+               str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+           ] = None):
     response.headers["Cache-Control"] = "no-store"
-    authorize_patient(db, user, str(patient_id))
-    record, replay = begin(db, user.id, f"prescription.create:{patient_id}", idempotency_key, data)
-    return replay if replay is not None else service.create(db, user, str(patient_id), data, record)
+    return service.create(db, user, str(patient_id), data, idempotency_key)
 
 
 @router.get("/patients/{patient_id}/prescriptions", response_model=PrescriptionPage)
@@ -76,12 +74,17 @@ def professional_progress(
 
 @router.post(
     "/me/prescriptions/{prescription_id}/completions", response_model=CompletionResponse, status_code=201,
-    dependencies=[Depends(idempotency_guard)],
 )
 def complete(
     prescription_id: UUID, data: CompletionCreate, response: Response, db: Database, user: PatientUser,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
 ):
     response.headers["Cache-Control"] = "no-store"
-    record, replay = begin(db, user.id, f"prescription.complete:{prescription_id}", idempotency_key, data)
-    return replay if replay is not None else service.log_completion(db, user, str(prescription_id), data, record)
+    result, created = service.log_completion(
+        db, user, str(prescription_id), data, idempotency_key,
+    )
+    if not created:
+        response.status_code = 200
+    return result

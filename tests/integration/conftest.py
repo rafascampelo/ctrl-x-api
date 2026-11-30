@@ -54,7 +54,8 @@ def client(monkeypatch):
         yield test_client
     app.dependency_overrides.clear()
     with Session(engine) as db:
-        for model in (IdempotencyRecord, DocumentGrant, PrivateDocument, PrescribedExercise, PrescriptionCompletion, Prescription,
+        for model in (IdempotencyRecord, DocumentGrant, PrivateDocument, PrescriptionCompletion,
+                      PrescribedExercise, Prescription,
                       ClinicalRecordAmendment, ClinicalRecord, CareAuditEvent, PainEntry,
                       ProfessionalLink, AuthEvent, UsedRefreshToken, AuthSession, LoginLimit,
                       Patient, CrefitoReview, Professional, User):

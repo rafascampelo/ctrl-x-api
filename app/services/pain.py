@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import finish
+from app.core.idempotency import begin, finish
 from app.models.pain_entry import PainEntry
 from app.models.user import Role, User
 from app.repositories import care, pain
@@ -20,8 +20,15 @@ def patient_owner(db: Session, user: User):
     return own_profile(db, user)
 
 
-def create_entry(db: Session, user: User, data: PainCreate, idempotency=None):
+def create_entry(
+    db: Session, user: User, data: PainCreate, idempotency_key: str | None = None,
+):
     patient = patient_owner(db, user)
+    idempotency, replay = begin(
+        db, str(user.id), "pain.create", idempotency_key, data.model_dump(exclude_unset=True),
+    )
+    if replay is not None:
+        return PainResponse.model_validate(replay)
     entry = PainEntry(patient_id=patient.id, **data.model_dump())
     db.add(entry)
     db.flush()
