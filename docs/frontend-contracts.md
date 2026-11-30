@@ -307,7 +307,10 @@ O paciente pode listar, baixar e revisar os documentos da própria conta.
 O profissional precisa de vínculo ativo e de permissão para cada documento.
 Um envio feito pelo profissional gera permissão para aquele vínculo. Quando
 o vínculo termina, as permissões dele deixam de valer. Um novo vínculo exige
-novas permissões, inclusive para o mesmo profissional.
+novas permissões, inclusive para o mesmo profissional. Cada documento inclui
+`professional_access_granted`, que indica se o profissional do vínculo ativo
+atual pode acessá-lo; sem vínculo ativo, o valor é `false`. O paciente pode
+usar os endpoints de concessão e revogação para controlar essa permissão.
 
 A API aceita PDF, JPEG, PNG e WebP de até 10 MiB. Ela verifica extensão,
 tipo declarado e assinatura e entrega os arquivos somente como anexos autenticados.

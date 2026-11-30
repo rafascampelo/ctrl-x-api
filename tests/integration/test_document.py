@@ -74,6 +74,7 @@ def test_private_upload_download_and_review(client, storage):
     assert row["ocr_status"] == "completed"
     assert row["extracted_text"] == "Synthetic extraction"
     assert row["is_verified"] is False
+    assert row["professional_access_granted"] is False
     assert "storage_key" not in row
     stored, = list(storage.iterdir())
     assert UUID(hex=stored.name).hex == stored.name
@@ -123,9 +124,20 @@ def test_document_specific_grants_and_link_revocation(client, storage):
     clinician, patient, link = linked_accounts(client)
     clinician_cookies = dict(client.cookies)
     clinician_file = upload(client, pdf(), patient_id=patient["id"]).json()
+    assert clinician_file["professional_access_granted"] is True
     assert clinician_file["ocr_status"] == "unsupported"
     sign_in(client, "patient")
+    patient_cookies = dict(client.cookies)
     patient_file = upload(client, pdf()).json()
+    assert patient_file["professional_access_granted"] is False
+
+    def patient_document_access():
+        return next(
+            item["professional_access_granted"]
+            for item in client.get(DOCUMENTS).json()["items"]
+            if item["id"] == patient_file["id"]
+        )
+
     patient_url = f"{DOCUMENTS}/{patient_file['id']}"
     clinician_url = f"{DOCUMENTS}/{clinician_file['id']}"
     access_url = f"{patient_url}/access/{clinician['id']}"
@@ -145,13 +157,19 @@ def test_document_specific_grants_and_link_revocation(client, storage):
 
     sign_in(client, "patient")
     assert client.post(access_url, headers=ORIGIN).status_code == 204
+    assert patient_document_access() is True
     sign_in(client, "clinician")
     assert client.get(f"{patient_url}/download").status_code == 200
+    assert all(
+        item["professional_access_granted"]
+        for item in client.get(DOCUMENTS, params=professional_filters).json()["items"]
+    )
     assert client.post(f"{patient_url}/verify", headers=ORIGIN, json={"extracted_text": "Manual transcription"}).json()[
         "is_verified"
     ] is True
     sign_in(client, "patient")
     assert client.delete(access_url, headers=ORIGIN).status_code == 204
+    assert patient_document_access() is False
     sign_in(client, "clinician")
     assert client.get(f"{patient_url}/download").status_code == 404
     assert client.get(f"{clinician_url}/download").status_code == 200
@@ -168,6 +186,9 @@ def test_document_specific_grants_and_link_revocation(client, storage):
     assert transition(client, next_link, "accept").status_code == 200
     assert client.get(DOCUMENTS, params=professional_filters).json()["items"] == []
     assert client.get(f"{patient_url}/download").status_code == 404
+    client.cookies.clear()
+    client.cookies.update(patient_cookies)
+    assert patient_document_access() is False
 
 
 def test_rejects_malicious_uploads_and_reports_bounded_ocr_failure(client, storage):
