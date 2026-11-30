@@ -2,7 +2,7 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from python_multipart.exceptions import MultipartParseError
 from sqlalchemy.orm import Session
@@ -74,8 +74,6 @@ def list_documents(
 
 
 @router.post("", response_model=DocumentResponse, status_code=201, openapi_extra={
-    "parameters": [{"name": "Idempotency-Key", "in": "header", "required": False,
-                    "schema": {"type": "string", "minLength": 8, "maxLength": 128}}],
     "requestBody": {
         "required": True,
         "content": {"multipart/form-data": {"schema": {
@@ -88,7 +86,12 @@ def list_documents(
         }}},
     },
 })
-async def upload(request: Request, response: Response, db: Database, user: Authenticated):
+async def upload(
+    request: Request, response: Response, db: Database, user: Authenticated,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
     response.headers.update(NO_STORE)
     retry_after = reserve_request_attempt(db, "upload", user.id, 20, 3600)
     if retry_after:
@@ -96,7 +99,7 @@ async def upload(request: Request, response: Response, db: Database, user: Authe
                             headers={"Retry-After": str(retry_after)})
     fields, data, filename, content_type = await parse_upload(request)
     return await run_in_threadpool(service.upload, db, user, fields, data, filename, content_type,
-                                   request.headers.get("Idempotency-Key"))
+                                   idempotency_key)
 
 
 @router.get("/{document_id}/download", response_class=Response)
@@ -109,15 +112,29 @@ def download(document_id: UUID, db: Database, user: Authenticated):
     })
 
 
-@router.post("/{document_id}/verify", response_model=DocumentResponse)
-def review(document_id: UUID, data: DocumentReview, response: Response, db: Database, user: Authenticated):
+@router.post("/{document_id}/verify", response_model=DocumentResponse,
+             )
+def review(
+    document_id: UUID, data: DocumentReview, response: Response, db: Database, user: Authenticated,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
     response.headers.update(NO_STORE)
-    return service.review(db, user, str(document_id), data)
+    return service.review(db, user, str(document_id), data, idempotency_key)
 
 
-@router.post("/{document_id}/access/{professional_id}", status_code=204)
-def grant(document_id: UUID, professional_id: UUID, db: Database, user: PatientUser):
-    service.change_access(db, user, str(document_id), str(professional_id), True)
+@router.post("/{document_id}/access/{professional_id}", status_code=204,
+             )
+def grant(
+    document_id: UUID, professional_id: UUID, db: Database, user: PatientUser,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+    ] = None,
+):
+    service.change_access(
+        db, user, str(document_id), str(professional_id), True, idempotency_key,
+    )
     return Response(status_code=204, headers=NO_STORE)
 
 

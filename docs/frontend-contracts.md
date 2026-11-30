@@ -4,13 +4,33 @@ Todas as rotas abaixo usam `/api/v1`. JSON, UUIDs e datas ISO 8601 em UTC.
 Enviar `credentials: "include"` em fetch e o Origin permitido nas mutações.
 As respostas autenticadas possuem `Cache-Control: no-store`.
 
+## Idempotência em POSTs de recursos
+
+POSTs de recursos e transições aceitam o cabeçalho opcional
+`Idempotency-Key` (8–128 caracteres ASCII alfanuméricos, `_` ou `-`). Login, cadastro, refresh e
+logout são operações de autenticação e não usam esse mecanismo. O frontend
+gera uma chave segura para cada POST e reutiliza a mesma chave ao repetir a
+mesma requisição após falha transitória.
+
+A chave é vinculada à conta autenticada, operação e conteúdo enviado. A
+autorização é verificada antes de reproduzir a resposta; vínculos revogados não
+restauram acesso por retry. Repetir a mesma chave com o mesmo pedido reproduz
+status e resposta por 24 horas; reutilizá-la com conteúdo diferente retorna 409.
+Requests concorrentes são serializados pela reserva transacional. Envios
+multipart são comparados pelos campos e pelo conteúdo do arquivo, sem depender do boundary.
+Clientes que não enviam a chave mantêm o comportamento atual.
+
+O banco armazena somente hashes da chave e do pedido; respostas armazenadas,
+que podem conter dados clínicos, são criptografadas. Nenhum conteúdo clínico é
+escrito em logs pelo mecanismo.
+
 ## Autenticação
 
 **Contrato vigente de renovação:** [BE-03](session-management.md).
 
 | Método e rota | Entrada | Sucesso |
 | --- | --- | --- |
-| `POST /auth/register` | `email`, `password` (12–128 caracteres), `full_name`, `role`; profissional exige `crefito_region` e `crefito_number` | 201, `{id, email, role}` |
+| `POST /auth/register` | `email`, `password` (12–128 caracteres), `full_name`, `role`; profissional exige `crefito_region` e `crefito_number` | 202, `{detail}` genérico idêntico para cadastro novo ou já existente; autenticar com `POST /auth/login` |
 | `POST /auth/login` | `email`, `password` | 200, `{id, email, role}` e cookies `ctrlx_access` e `ctrlx_refresh` |
 | `GET /auth/me` | Cookie | 200, `{id, email, role}` |
 | `POST /auth/refresh` | Cookie `ctrlx_refresh` e Origin | 204, novos cookies; 401 se expirado/revogado, 409 em renovação concorrente |

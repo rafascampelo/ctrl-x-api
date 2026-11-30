@@ -19,11 +19,11 @@ ORIGIN = {"Origin": "http://localhost:3000"}
 PASSWORD = "fake-password-123"
 
 
-def register(client, role="PATIENT", email=" User@Example.test "):
+def register(client, role="PATIENT", email=" User@Example.test ", password=PASSWORD):
     registration = ({"crefito_region": 3, "crefito_number": "123456-F"}
                     if role == "PROFESSIONAL" else {})
     return client.post("/api/v1/auth/register", headers=ORIGIN, json={
-        "email": email, "password": PASSWORD, "full_name": "Fake Person", "role": role,
+        "email": email, "password": password, "full_name": "Fake Person", "role": role,
         **registration,
     })
 
@@ -31,9 +31,10 @@ def register(client, role="PATIENT", email=" User@Example.test "):
 @pytest.mark.parametrize("role", ["PATIENT", "PROFESSIONAL"])
 def test_register_login_and_me(client, role):
     response = register(client, role)
-    assert response.status_code == 201
-    assert response.json()["email"] == "user@example.test"
-    assert "password_hash" not in response.text
+    assert response.status_code == 202
+    assert response.json() == {
+        "detail": "If the email can be registered, sign in with the submitted credentials."
+    }
     response = client.post("/api/v1/auth/login", headers=ORIGIN,
                            json={"email": "USER@example.test", "password": PASSWORD})
     assert response.status_code == 200
@@ -46,7 +47,30 @@ def test_register_login_and_me(client, role):
     assert session.json()["role"] == role
     assert 0 < int(session.headers["x-session-remaining"]) <= 900
     assert "X-Session-Remaining" in session.headers["access-control-expose-headers"]
-    assert register(client).status_code == 409
+    assert register(client).status_code == 202
+
+
+def test_registration_acknowledgement_does_not_reveal_existing_email(client):
+    created = register(client)
+    duplicate = register(
+        client,
+        role="PROFESSIONAL",
+        email="user@example.test",
+        password="another-fake-password-123",
+    )
+    new_email = register(client, email="new@example.test")
+
+    responses = (created, duplicate, new_email)
+    assert {response.status_code for response in responses} == {202}
+    assert {response.text for response in responses} == {created.text}
+    assert all("set-cookie" not in response.headers for response in responses)
+
+    assert client.post("/api/v1/auth/login", headers=ORIGIN, json={
+        "email": "user@example.test", "password": PASSWORD,
+    }).status_code == 200
+    assert client.post("/api/v1/auth/login", headers=ORIGIN, json={
+        "email": "user@example.test", "password": "another-fake-password-123",
+    }).status_code == 401
 
 
 def test_development_cookie_uses_lax_without_secure(client, monkeypatch):
@@ -61,7 +85,7 @@ def test_development_cookie_uses_lax_without_secure(client, monkeypatch):
 
 
 def test_invalid_credentials_and_origin(client):
-    assert register(client).status_code == 201
+    assert register(client).status_code == 202
     data = {"email": "user@example.test", "password": "incorrect-password"}
     assert client.post("/api/v1/auth/login", headers=ORIGIN, json=data).status_code == 401
     assert client.post("/api/v1/auth/login", json=data).status_code == 403
@@ -85,7 +109,7 @@ def test_missing_invalid_and_expired_token(client):
 
 
 def test_role_dependency_rejects_wrong_role(client):
-    assert register(client).status_code == 201
+    assert register(client).status_code == 202
     assert client.post("/api/v1/auth/login", headers=ORIGIN,
                        json={"email": "user@example.test", "password": PASSWORD}).status_code == 200
     router = FastAPI()

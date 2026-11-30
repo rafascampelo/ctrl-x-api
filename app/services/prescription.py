@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.idempotency import finish
+from app.core.idempotency import begin, finish
 from app.models.prescription import PrescribedExercise, Prescription, PrescriptionCompletion
 from app.models.user import User
 from app.repositories import care, prescription
@@ -18,8 +18,16 @@ from app.services.care import authorize_patient, own_profile
 from app.services.pain import patient_owner
 
 
-def create(db: Session, user: User, patient_id: str, data: PrescriptionCreate, idempotency=None):
+def create(
+    db: Session, user: User, patient_id: str, data: PrescriptionCreate,
+    idempotency_key: str | None = None,
+):
     authorize_patient(db, user, patient_id)
+    idempotency, replay = begin(
+        db, str(user.id), f"prescription.create:{patient_id}", idempotency_key, data,
+    )
+    if replay is not None:
+        return PrescriptionResponse.model_validate(replay)
     professional = own_profile(db, user)
     routine = Prescription(
         patient_id=patient_id,
@@ -51,15 +59,24 @@ def list_prescriptions(db: Session, user: User, patient_id: str | None, cursor: 
 
 
 def log_completion(db: Session, user: User, prescription_id: str, data: CompletionCreate,
-                   idempotency=None):
+                   idempotency_key: str | None = None):
     patient = patient_owner(db, user)
     if prescription.scoped_prescription_id(db, patient.id, prescription_id) is None:
         raise HTTPException(404, "Prescription not found")
     if prescription.exercise(db, prescription_id, str(data.exercise_id)) is None:
         raise HTTPException(404, "Exercise not found")
+    idempotency, replay = begin(
+        db, str(user.id), f"prescription.complete:{prescription_id}", idempotency_key, data,
+    )
+    if replay is not None:
+        return CompletionResponse.model_validate(replay), True
     existing = prescription.completion(db, str(data.exercise_id), data.occurrence_date)
     if existing is not None:
-        return CompletionResponse.model_validate(existing), False
+        result = CompletionResponse.model_validate(existing)
+        finish(idempotency, result)
+        if idempotency is not None:
+            db.commit()
+        return result, False
 
     completion = PrescriptionCompletion(
         prescription_id=prescription_id,
@@ -77,7 +94,16 @@ def log_completion(db: Session, user: User, prescription_id: str, data: Completi
         existing = prescription.completion(db, str(data.exercise_id), data.occurrence_date)
         if existing is None:
             raise
-        return CompletionResponse.model_validate(existing), False
+        result = CompletionResponse.model_validate(existing)
+        idempotency, replay = begin(
+            db, str(user.id), f"prescription.complete:{prescription_id}", idempotency_key, data,
+        )
+        if replay is not None:
+            return CompletionResponse.model_validate(replay), True
+        finish(idempotency, result)
+        if idempotency is not None:
+            db.commit()
+        return result, False
     result = CompletionResponse.model_validate(completion)
     care.audit(db, user, "prescription_completion_created", completion.id, patient.id)
     finish(idempotency, result)

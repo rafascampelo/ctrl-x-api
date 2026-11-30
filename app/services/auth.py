@@ -22,7 +22,7 @@ from app.repositories.users import by_email
 from app.schemas.auth import Credentials, Registration
 
 
-def register(db: Session, data: Registration) -> User:
+def register(db: Session, data: Registration) -> None:
     user = User(email=data.email, password_hash=password_hash.hash(data.password), role=data.role)
     profile = Patient(full_name=data.full_name) if data.role == Role.PATIENT else Professional(
         full_name=data.full_name, crefito_region=data.crefito_region, crefito_number=data.crefito_number,
@@ -37,10 +37,7 @@ def register(db: Session, data: Registration) -> User:
         db.rollback()
         audit(db, "register_rejected")
         db.commit()
-        detail = ("Unable to register with these details" if data.role == Role.PROFESSIONAL
-                  else "Unable to register with this email")
-        raise HTTPException(status_code=409, detail=detail) from None
-    return user
+        return
 
 
 def authenticate(db: Session, data: Credentials) -> User:
