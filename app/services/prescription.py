@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.idempotency import finish
 from app.models.prescription import PrescribedExercise, Prescription, PrescriptionCompletion
 from app.models.user import User
 from app.repositories import care, prescription
@@ -17,7 +18,7 @@ from app.services.care import authorize_patient, own_profile
 from app.services.pain import patient_owner
 
 
-def create(db: Session, user: User, patient_id: str, data: PrescriptionCreate):
+def create(db: Session, user: User, patient_id: str, data: PrescriptionCreate, idempotency=None):
     authorize_patient(db, user, patient_id)
     professional = own_profile(db, user)
     routine = Prescription(
@@ -34,6 +35,7 @@ def create(db: Session, user: User, patient_id: str, data: PrescriptionCreate):
     db.flush()
     result = PrescriptionResponse.model_validate(routine)
     care.audit(db, user, "prescription_created", routine.id, patient_id)
+    finish(idempotency, result)
     db.commit()
     return result
 
@@ -48,7 +50,8 @@ def list_prescriptions(db: Session, user: User, patient_id: str | None, cursor: 
     return {"items": items, "next_cursor": rows[limit - 1].id if len(rows) > limit else None}
 
 
-def log_completion(db: Session, user: User, prescription_id: str, data: CompletionCreate):
+def log_completion(db: Session, user: User, prescription_id: str, data: CompletionCreate,
+                   idempotency=None):
     patient = patient_owner(db, user)
     if prescription.scoped_prescription_id(db, patient.id, prescription_id) is None:
         raise HTTPException(404, "Prescription not found")
@@ -77,6 +80,7 @@ def log_completion(db: Session, user: User, prescription_id: str, data: Completi
         return CompletionResponse.model_validate(existing), False
     result = CompletionResponse.model_validate(completion)
     care.audit(db, user, "prescription_completion_created", completion.id, patient.id)
+    finish(idempotency, result)
     db.commit()
     return result, True
 

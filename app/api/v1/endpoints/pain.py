@@ -1,10 +1,11 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
+from app.core.idempotency import begin
 from app.core.security import current_user, require_role
 from app.db.session import get_db
 from app.models.user import Role, User
@@ -13,7 +14,7 @@ from app.schemas.pain import PainCreate, PainPage, PainResponse, PainUpdate
 from app.services import pain as service
 
 router = APIRouter(tags=["pain diary"], responses={
-    code: {"model": ErrorResponse} for code in (401, 403, 404, 422)
+    code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422)
 })
 Database = Annotated[Session, Depends(get_db)]
 Authenticated = Annotated[User, Depends(current_user)]
@@ -35,9 +36,12 @@ def own_entries(response: Response, user: PatientUser, db: Database,
 
 
 @router.post("/me/pain-entries", response_model=PainResponse, status_code=201)
-def create(data: PainCreate, response: Response, user: PatientUser, db: Database):
+def create(data: PainCreate, response: Response, user: PatientUser, db: Database,
+           idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
     response.headers["Cache-Control"] = "no-store"
-    return service.create_entry(db, user, data)
+    record, replay = begin(db, user.id, "pain.create", idempotency_key,
+                           data.model_dump(exclude_unset=True))
+    return replay if replay is not None else service.create_entry(db, user, data, record)
 
 
 @router.patch("/pain-entries/{entry_id}", response_model=PainResponse)
